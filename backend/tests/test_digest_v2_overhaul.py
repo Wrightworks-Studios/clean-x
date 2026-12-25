@@ -83,7 +83,7 @@ def test_schema_migration_v7_to_v8_preserves_existing_profiles_and_digests(tmp_p
     # Open Database -> migrates v7 -> v8 cleanly without deleting existing profile or digest!
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version ASC")]
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
     prof_row = db.fetch_one("SELECT * FROM digest_profiles WHERE id = 'p-v7'")
     assert prof_row is not None

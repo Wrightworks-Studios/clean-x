@@ -466,9 +466,30 @@ export interface UserProfileData {
 export interface ApiTokenInfo {
   id: string;
   name: string;
+  scope?: "full" | "cookie_sync" | string;
   token_prefix: string;
   created_at: string;
   last_used_at: string | null;
+}
+
+export interface XPairStartResponse {
+  code: string;
+  expires_at: string;
+  expires_in_seconds: number;
+  server_url: string;
+  pair_bundle: string;
+}
+
+export interface XStatusResponse {
+  connected: boolean;
+  x_connected: boolean;
+  screen_name: string | null;
+  x_screen_name: string | null;
+  x_display_name: string | null;
+  x_profile_image_url: string | null;
+  x_connected_at: string | null;
+  x_use_local_browser: boolean;
+  x_local_browser: string | null;
 }
 
 export interface HouseholdUser extends UserPublic {

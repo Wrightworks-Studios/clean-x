@@ -22,6 +22,7 @@ import { normalizeTargetLang } from "./utils/translation";
 import { evaluateTimeline, nextPeekMode, type LocalFilterPrefs } from "./utils/filterEngine";
 import {
   applyScoresBatchToTweets,
+  performHomeNavigation,
   profileClientCache,
   threadClientCache,
   type FeedSnapshot,
@@ -90,9 +91,11 @@ export const App: React.FC = () => {
   const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
   const [threadScoreEvent, setThreadScoreEvent] = useState<ThreadScoreEvent | null>(null);
   const [headroomResetTick, setHeadroomResetTick] = useState(0);
+  const [xCredentialsTick, setXCredentialsTick] = useState(0);
 
   const pwa = usePwaInstall();
   const currentFeedRef = useRef<FeedType>("for-you");
+  const refreshInFlightRef = useRef(false);
   const targetLang = normalizeTargetLang(user?.translate_target_lang);
   const targetLangRef = useRef(targetLang);
   targetLangRef.current = targetLang;
@@ -521,6 +524,25 @@ export const App: React.FC = () => {
       }
     });
 
+    es.addEventListener("x_credentials_updated", (ev) => {
+      try {
+        const d = JSON.parse((ev as MessageEvent).data);
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                x_connected: typeof d.x_connected === "boolean" ? d.x_connected : prev.x_connected,
+                x_screen_name: d.screen_name ?? prev.x_screen_name,
+                x_connected_at: d.x_connected_at ?? prev.x_connected_at,
+              }
+            : prev
+        );
+        setXCredentialsTick((n) => n + 1);
+      } catch {
+        // ignore
+      }
+    });
+
     return () => {
       es.close();
     };
@@ -549,23 +571,28 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const handleRefresh = async (force = false) => {
-    if (refreshing) return;
+  const handleRefresh = async (force = false, targetFeedType?: FeedType) => {
+    if (refreshInFlightRef.current || refreshing) return;
+    if (!user?.x_connected) return;
+    const ft = targetFeedType ?? activeFeedType;
+    refreshInFlightRef.current = true;
     setRefreshing(true);
     setFeedError(null);
     try {
-      const res = await api.refreshFeed(activeFeedType, { force });
-      feedCacheRef.current[activeFeedType] = {
-        feedType: activeFeedType,
+      const res = await api.refreshFeed(ft, { force });
+      feedCacheRef.current[ft] = {
+        feedType: ft,
         tweets: res.tweets,
         meta: res.meta,
         scrollY: 0,
         loadedAt: Date.now(),
       };
-      setTweets(res.tweets);
-      setFilters(res.filters);
-      setMeta(res.meta);
-      setJevConfigured(res.scoring.jev_configured);
+      if (currentFeedRef.current === ft) {
+        setTweets(res.tweets);
+        setFilters(res.filters);
+        setMeta(res.meta);
+        setJevConfigured(res.scoring.jev_configured);
+      }
       if (res.translations) {
         mergeTranslations(res.translations, res.translate_target_lang);
       }
@@ -576,6 +603,7 @@ export const App: React.FC = () => {
     } catch (err) {
       setFeedError(err instanceof ApiError ? err.message : "Failed to refresh feed");
     } finally {
+      refreshInFlightRef.current = false;
       setRefreshing(false);
       setProgressLabel(null);
       setProgressPct(null);
@@ -820,6 +848,44 @@ export const App: React.FC = () => {
   }
 
   const handleSelectSection = (nextSection: NavSection) => {
+    if (nextSection === "home") {
+      performHomeNavigation({
+        homeFeedType: feedType,
+        xConnected: Boolean(user.x_connected),
+        isRefreshing: refreshInFlightRef.current || refreshing,
+        clearSavedOverlayScroll: () => {
+          savedOverlayScrollYRef.current = null;
+        },
+        closeOverlays: () => {
+          setActiveThreadId(null);
+          setActiveAuthorHandle(null);
+          setMobileFilterSheetOpen(false);
+        },
+        resetHomeSnapshotScroll: (ft) => {
+          const snap = feedCacheRef.current[ft];
+          if (snap) {
+            snap.scrollY = 0;
+          }
+        },
+        navigateHome: () => {
+          currentFeedRef.current = feedType;
+          setSection("home");
+        },
+        resetHeadroom: () => {
+          setHeadroomResetTick((n) => n + 1);
+        },
+        scrollToTop: () => {
+          if (typeof window !== "undefined") {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        },
+        triggerRefresh: (ft) => {
+          void handleRefresh(false, ft);
+        },
+      });
+      return;
+    }
+
     const hadOverlay = Boolean(activeThreadId || activeAuthorHandle || mobileFilterSheetOpen);
     if (section === "home" || section === "bookmarks") {
       saveCurrentFeedScroll(activeFeedType);
@@ -832,7 +898,7 @@ export const App: React.FC = () => {
     }
     setSection(nextSection);
     setHeadroomResetTick((n) => n + 1);
-    if (!hadOverlay && nextSection !== section && nextSection !== "home" && nextSection !== "bookmarks") {
+    if (!hadOverlay && nextSection !== section && nextSection !== "bookmarks") {
       window.scrollTo(0, 0);
     }
   };
@@ -1003,6 +1069,7 @@ export const App: React.FC = () => {
               initialTab={settingsTab}
               overlayOpen={overlayOpen}
               headroomResetKey={headroomResetTick}
+              xCredentialsTick={xCredentialsTick}
             />
           )}
         </main>

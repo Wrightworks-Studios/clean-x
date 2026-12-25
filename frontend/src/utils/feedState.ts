@@ -112,6 +112,41 @@ export function closeOverlayRestoringFeed(
   };
 }
 
+export interface HomeNavigationParams {
+  homeFeedType: FeedType;
+  xConnected: boolean;
+  isRefreshing: boolean;
+  closeOverlays: () => void;
+  clearSavedOverlayScroll: () => void;
+  resetHomeSnapshotScroll: (ft: FeedType) => void;
+  navigateHome: () => void;
+  resetHeadroom: () => void;
+  scrollToTop: () => void;
+  triggerRefresh: (ft: FeedType) => void;
+}
+
+/**
+ * Unified Home click action for LeftRail & MobileNav:
+ * closes any open post/profile/filter overlay, navigates to Home, smoothly scrolls to y=0,
+ * and triggers a feed refresh when X is connected and no refresh is already in flight.
+ */
+export function performHomeNavigation(params: HomeNavigationParams): {
+  scrolledToTop: boolean;
+  triggeredRefresh: boolean;
+} {
+  params.clearSavedOverlayScroll();
+  params.closeOverlays();
+  params.resetHomeSnapshotScroll(params.homeFeedType);
+  params.navigateHome();
+  params.resetHeadroom();
+  params.scrollToTop();
+  if (params.xConnected && !params.isRefreshing) {
+    params.triggerRefresh(params.homeFeedType);
+    return { scrolledToTop: true, triggeredRefresh: true };
+  }
+  return { scrolledToTop: true, triggeredRefresh: false };
+}
+
 /**
  * Lightweight bounded in-memory short-TTL cache for instant thread & profile re-opens.
  */

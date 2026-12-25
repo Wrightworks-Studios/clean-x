@@ -113,16 +113,22 @@ OIDC_AUTO_REGISTER=true
 
 Each household member connects their own X account under **Settings → X Account** (cookies are encrypted with Fernet at rest in SQLite and never returned to the browser):
 
-- **Option A — Browser DevTools:** Open `https://x.com` → DevTools → **Application → Cookies → `https://x.com`** → paste `auth_token` and `ct0` (or the full `Cookie` header), then click **Test Connection**.
-- **Option B — One-Command Brave Cookie Sync (macOS / Linux):**
-  1. Generate a personal API token under **Settings → Tokens & App**.
-  2. Run (passing your API token via `CLEAN_X_TOKEN` keeps it out of shell history and process listings):
-     ```bash
-     CLEAN_X_TOKEN="cx_your_token_here" \
-       uv run --with browser-cookie3 python scripts/sync_brave_cookies.py \
-       --url https://clean-x.yourdomain.com \
-       --verify
-     ```
+- **Option A — Companion Browser Extension (1-Click Pairing + Auto-Sync — Recommended):**
+  1. Open **Settings → X Account → Browser Extension** and click **Download Extension (.zip)** (`/api/twitter/extension.zip`).
+  2. Unzip the archive, open `brave://extensions` or `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** on the unzipped folder.
+  3. While signed into `https://x.com`, click **Generate Pairing Code** in Clean-X Settings, copy the 1-line **Quick-Connect Bundle**, open the **Clean-X Session Sync** extension popup, and paste it to fill both Server URL and Pairing Code automatically.
+  4. Leave **"Auto-sync if X rotates my cookies"** checked to mint a least-privilege `cookie_sync` API token (restricted strictly to `PUT /api/twitter/credentials` and `GET /api/twitter/status`; revocable anytime under **Settings → Tokens & App**). The extension enforces HTTPS (except `http://localhost` / `http://127.0.0.1`), never displays or stores raw cookie values, and only syncs when `auth_token` or `ct0` changes.
+- **Option B — Paste as cURL / Cookie Header (No Install):**
+  Open `https://x.com` → DevTools → **Network** → right-click any authenticated `x.com` request → **Copy → Copy as cURL** (bash or Windows cmd), or copy the raw `Cookie:` header, then paste it into **Settings → X Account → Paste as cURL** and click **Save & Test Connection** (supports `-H 'cookie: ...'`, `-b '...'`, multiline continuations, ANSI-C quoting, Windows `^"` escaping, and `x-csrf-token` fallback for `ct0`).
+- **Option C — Manual Tokens or One-Command CLI Sync (macOS / Linux):**
+  - **Manual Tokens:** Open `https://x.com` → DevTools → **Application → Cookies → `https://x.com`** → paste `auth_token` and `ct0` under **Settings → X Account → Manual Tokens**.
+  - **CLI Sync Script:** Generate a personal API token under **Settings → Tokens & App** and run (passing your API token via `CLEAN_X_TOKEN` keeps it out of shell history and process listings):
+    ```bash
+    CLEAN_X_TOKEN="cx_your_token_here" \
+      uv run --with browser-cookie3 python scripts/sync_brave_cookies.py \
+      --url https://clean-x.yourdomain.com \
+      --verify
+    ```
 
 ---
 
@@ -185,6 +191,7 @@ curl -sS -X POST "https://clean-x.yourdomain.com/api/digest/generate" \
 ## Security Highlights
 
 - **Encrypted Secrets at Rest:** Per-user X cookies, TypeSafe Jev keys, and BYO LLM keys are encrypted with Fernet in SQLite (auto-generated `.secret_key` uses atomic `0600` permissions) and are never echoed back by APIs.
+- **Least-Privilege Extension Pairing:** Browser extension pairing uses single-use, 5-minute TTL, 60-bit Crockford Base32 codes (stored as SHA-256 hashes, atomically consumed, rate-limited to 5 req/min per IP) and optional `cookie_sync`-scoped tokens restricted strictly to `PUT /api/twitter/credentials` and `GET /api/twitter/status` (`403 Forbidden` on every other API route).
 - **Household Key Isolation & SSRF Protection:** Non-admin users inheriting a household LLM key can never redirect it to a custom host or provider; outbound LLM base URLs and Jev Vision media downloads enforce strict HTTPS, public-IP DNS checks, and no open redirects.
 - **Read-Only Subprocess Sandboxing:** `twitter-cli` runs strictly allowlisted read-only subcommands with `--` flag separation, validated cursors, and a stripped subprocess environment allowlist (zero backend secrets leaked).
 - **Hardened Auth & Headers:** OIDC PKCE (`S256`), JWKS signature verification, `email_verified` linking checks, login CSRF state cookies, Argon2id local passwords, session revocation on password change, auth rate limiting, strict CSP (`default-src 'self'`, `media-src 'self' https://video.twimg.com`, `frame-ancestors 'none'`), and `/api/docs` disabled by default.

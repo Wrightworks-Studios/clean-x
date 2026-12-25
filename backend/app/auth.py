@@ -28,6 +28,13 @@ _ph = PasswordHasher()
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,47}$")
 _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 _LEGACY_SESSION_COOKIE_NAMES = ("x_curator_session",)
+VALID_API_TOKEN_SCOPES = frozenset({"full", "cookie_sync"})
+ALLOWED_COOKIE_SYNC_ENDPOINTS = frozenset(
+    {
+        ("PUT", "/api/twitter/credentials"),
+        ("GET", "/api/twitter/status"),
+    }
+)
 _ACTIVITY_TOUCH_INTERVAL_SECONDS = 300.0
 _activity_touch_lock = threading.Lock()
 _activity_last_touched: dict[tuple[str, str], float] = {}
@@ -399,7 +406,16 @@ def delete_session(
             )
 
 
-def create_api_token(db: Database, user_id: str, name: str) -> tuple[dict[str, Any], str]:
+def create_api_token(
+    db: Database,
+    user_id: str,
+    name: str,
+    *,
+    scope: str = "full",
+) -> tuple[dict[str, Any], str]:
+    clean_scope = scope.strip().lower()
+    if clean_scope not in VALID_API_TOKEN_SCOPES:
+        raise ValueError(f"Unsupported API token scope: {scope!r}")
     raw_token = f"cx_{secrets.token_urlsafe(32)}"
     token_id = str(uuid.uuid4())
     token_prefix = raw_token[:11]
@@ -407,17 +423,20 @@ def create_api_token(db: Database, user_id: str, name: str) -> tuple[dict[str, A
     with db.write() as conn:
         conn.execute(
             """
-            INSERT INTO api_tokens (id, user_id, name, token_prefix, token_hash, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO api_tokens (id, user_id, name, scope, token_prefix, token_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (token_id, user_id, name.strip(), token_prefix, hash_token(raw_token), now),
+            (token_id, user_id, name.strip()[:64], clean_scope, token_prefix, hash_token(raw_token), now),
         )
-    row = db.fetch_one("SELECT id, name, token_prefix, created_at, last_used_at, revoked_at FROM api_tokens WHERE id = ?", (token_id,))
+    row = db.fetch_one(
+        "SELECT id, name, scope, token_prefix, created_at, last_used_at, revoked_at FROM api_tokens WHERE id = ?",
+        (token_id,),
+    )
     assert row is not None
     return row, raw_token
 
 
-def _resolve_bearer_user(db: Database, auth_header: str) -> dict[str, Any] | None:
+def _resolve_bearer_user(db: Database, auth_header: str) -> tuple[dict[str, Any], str] | None:
     parts = auth_header.strip().split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
@@ -426,7 +445,7 @@ def _resolve_bearer_user(db: Database, auth_header: str) -> dict[str, Any] | Non
         return None
     row = db.fetch_one(
         """
-        SELECT t.id AS token_id, u.*
+        SELECT t.id AS token_id, COALESCE(t.scope, 'full') AS token_scope, u.*
         FROM api_tokens t
         JOIN users u ON u.id = t.user_id
         WHERE t.token_hash = ? AND t.revoked_at IS NULL
@@ -436,9 +455,10 @@ def _resolve_bearer_user(db: Database, auth_header: str) -> dict[str, Any] | Non
     if not row or not row.get("is_active"):
         return None
     token_id = row.pop("token_id")
+    token_scope = str(row.pop("token_scope", "full") or "full")
     with db.write() as conn:
         conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (utc_now_iso(), token_id))
-    return row
+    return row, token_scope
 
 
 def _resolve_session_user(db: Database, settings: Settings, request: Request) -> dict[str, Any] | None:
@@ -510,30 +530,60 @@ def _resolve_forward_auth_user(db: Database, settings: Settings, request: Reques
     )
 
 
-def resolve_optional_user(request: Request) -> dict[str, Any] | None:
+def resolve_optional_user(
+    request: Request,
+    *,
+    allow_cookie_sync: bool = False,
+) -> dict[str, Any] | None:
     db: Database = request.app.state.db
     settings: Settings = request.app.state.settings
 
     auth_header = request.headers.get("authorization")
     if auth_header:
-        user = _resolve_bearer_user(db, auth_header)
-        if user is not None:
+        resolved = _resolve_bearer_user(db, auth_header)
+        if resolved is not None:
+            user, token_scope = resolved
+            if token_scope != "full":
+                endpoint = (request.method.upper(), request.url.path.rstrip("/") or "/")
+                if (
+                    token_scope != "cookie_sync"
+                    or not allow_cookie_sync
+                    or endpoint not in ALLOWED_COOKIE_SYNC_ENDPOINTS
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="This API token is restricted to X cookie sync only.",
+                    )
+            request.state.auth_token_scope = token_scope
             touch_user_activity(db, user["id"])
             return user
 
     user = _resolve_session_user(db, settings, request)
     if user is not None:
+        request.state.auth_token_scope = "full"
         touch_user_activity(db, user["id"])
         return user
 
     user = _resolve_forward_auth_user(db, settings, request)
     if user is not None:
+        request.state.auth_token_scope = "full"
         touch_user_activity(db, user["id"])
     return user
 
 
 def get_current_user(request: Request) -> dict[str, Any]:
-    user = resolve_optional_user(request)
+    user = resolve_optional_user(request, allow_cookie_sync=False)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+        )
+    return user
+
+
+def get_cookie_sync_user(request: Request) -> dict[str, Any]:
+    """Allow full-access users OR least-privilege `cookie_sync` tokens on allowlisted X sync routes."""
+    user = resolve_optional_user(request, allow_cookie_sync=True)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

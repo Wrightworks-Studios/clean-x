@@ -26,6 +26,8 @@ import type {
   UserDigestSettings,
   UserProfileData,
   UserPublic,
+  XPairStartResponse,
+  XStatusResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -142,10 +144,13 @@ export const api = {
   revokeToken: (id: string) => apiFetch<{ ok: boolean }>(`/api/auth/tokens/${id}`, { method: "DELETE" }),
 
   // Twitter / X
+  getXStatus: () => apiFetch<XStatusResponse>("/api/twitter/status"),
+  startXPairing: () => apiFetch<XPairStartResponse>("/api/twitter/pair/start", { method: "POST" }),
   saveXCredentials: (payload: {
     auth_token?: string;
     ct0?: string;
     cookie_string?: string;
+    raw_input?: string;
     use_local_browser?: boolean;
     local_browser?: string;
   }) => apiFetch<{ ok: boolean; user: UserPublic }>("/api/twitter/credentials", { method: "PUT", body: JSON.stringify(payload) }),

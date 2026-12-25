@@ -49,7 +49,7 @@ def test_sqlite_v6_to_v7_migration_preserves_existing_data(tmp_path: Path):
     # Opening Database triggers v6 -> v7 -> v8 automatically
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version ASC")]
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
     user_row = db.fetch_one("SELECT * FROM users WHERE id = 'u6'")
     assert user_row is not None

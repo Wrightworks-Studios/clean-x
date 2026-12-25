@@ -88,6 +88,7 @@ class Settings:
     thread_cache_ttl_seconds: int = 240
     profile_cache_ttl_seconds: int = 300
     twitter_in_process: bool = True
+    extension_dir: Path = Path(__file__).resolve().parent.parent.parent / "extension"
 
     @property
     def db_path(self) -> Path:
@@ -121,6 +122,8 @@ def load_settings() -> Settings:
     else:
         data_dir = project_root / "data"
     static_dir = Path(os.getenv("STATIC_DIR", str(default_static))).expanduser()
+    default_extension_dir = project_root / "extension"
+    extension_dir = Path(os.getenv("EXTENSION_DIR", str(default_extension_dir))).expanduser()
 
     return Settings(
         port=_env_int("PORT", 8080),
@@ -182,6 +185,7 @@ def load_settings() -> Settings:
         thread_cache_ttl_seconds=max(0, min(1800, _env_int("THREAD_CACHE_TTL_SECONDS", 240))),
         profile_cache_ttl_seconds=max(0, min(1800, _env_int("PROFILE_CACHE_TTL_SECONDS", 300))),
         twitter_in_process=_env_bool("TWITTER_IN_PROCESS", True),
+        extension_dir=extension_dir,
     )
 
 

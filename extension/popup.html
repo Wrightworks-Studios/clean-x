@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clean-X Session Sync</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="Clean-X" class="brand-icon" width="28" height="28" />
+        <div>
+          <h1 class="brand-title">Clean-X Session Sync</h1>
+          <p class="brand-sub">Read-only encrypted X pairing</p>
+        </div>
+      </div>
+      <span class="pill pill-muted">Read-Only</span>
+    </header>
+
+    <!-- X Session Detection Banner -->
+    <section id="x-status-card" class="card status-card">
+      <div class="status-row">
+        <span id="x-status-dot" class="dot dot-pending"></span>
+        <div class="status-copy">
+          <div id="x-status-title" class="status-title">Checking x.com session…</div>
+          <div id="x-status-desc" class="status-desc">Reading browser cookies locally (values are never shown).</div>
+        </div>
+      </div>
+      <div id="x-missing-actions" class="inline-actions hidden">
+        <button id="open-x-btn" type="button" class="btn btn-secondary btn-sm">Open x.com ↗</button>
+        <button id="recheck-x-btn" type="button" class="btn btn-ghost btn-sm">Recheck</button>
+      </div>
+    </section>
+
+    <!-- Feedback Banners -->
+    <div id="notice-banner" class="banner banner-success hidden" role="status"></div>
+    <div id="error-banner" class="banner banner-error hidden" role="alert"></div>
+
+    <!-- Connected View (when syncToken is saved) -->
+    <section id="connected-view" class="card stack hidden">
+      <div class="connected-head">
+        <div>
+          <div class="label-xs">Connected Clean-X Account</div>
+          <div id="connected-handle" class="connected-handle">Connected</div>
+          <div id="connected-server" class="connected-meta"></div>
+        </div>
+        <span class="pill pill-success">Synced</span>
+      </div>
+
+      <div class="meta-row">
+        <span class="meta-label">Last synced</span>
+        <span id="connected-last-sync" class="meta-value">Just now</span>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="connected-autosync" type="checkbox" checked />
+        <span>Auto-sync if X rotates my cookies</span>
+      </label>
+
+      <div class="btn-row">
+        <button id="resync-btn" type="button" class="btn btn-primary flex-1">Re-sync Now</button>
+        <button id="disconnect-btn" type="button" class="btn btn-danger">Disconnect</button>
+      </div>
+
+      <button id="repair-toggle-btn" type="button" class="link-btn">Pair with a different Clean-X server or code</button>
+    </section>
+
+    <!-- Pairing View -->
+    <form id="pair-form" class="card stack hidden" novalidate>
+      <div class="field">
+        <label for="quick-code" class="field-label">Quick-Connect Bundle or Pairing Code</label>
+        <input
+          id="quick-code"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Paste cleanx-pair|... or XXXX-XXXX-XXXX"
+          class="input mono"
+        />
+        <div id="bundle-hint" class="field-hint">
+          Paste the 1-click Quick-Connect Bundle from Clean-X Settings → X Account to fill both fields at once.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="server-url" class="field-label">Clean-X Server URL</label>
+        <input
+          id="server-url"
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="https://clean-x.yourdomain.com"
+          class="input mono"
+        />
+        <div class="field-hint">HTTPS required (plaintext HTTP allowed only for localhost / 127.0.0.1).</div>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="autosync-checkbox" type="checkbox" checked />
+        <span>Auto-sync if X rotates my cookies</span>
+      </label>
+
+      <div class="btn-row">
+        <button id="connect-btn" type="submit" class="btn btn-primary flex-1">Connect &amp; Sync X Session</button>
+        <button id="cancel-repair-btn" type="button" class="btn btn-secondary hidden">Cancel</button>
+      </div>
+    </form>
+
+    <footer class="footer">
+      Raw cookies are sent directly to your Clean-X server, encrypted at rest with Fernet, and never stored or displayed by this extension.
+    </footer>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

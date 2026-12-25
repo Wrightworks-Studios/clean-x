@@ -15,6 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     DATA_DIR=/data \
     STATIC_DIR=/app/static \
+    EXTENSION_DIR=/app/extension \
     ALLOW_LOCAL_BROWSER_COOKIES=false
 
 RUN apt-get update \
@@ -27,6 +28,7 @@ COPY backend/requirements.txt ./requirements.txt
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY backend/app ./app
+COPY extension /app/extension
 COPY --from=frontend-builder /frontend/dist /app/static
 
 RUN useradd --create-home --uid 10001 cleanx \

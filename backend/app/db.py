@@ -352,6 +352,23 @@ MIGRATIONS: list[tuple[int, str]] = [
             ON digest_profiles(enabled, schedule_mode);
         """,
     ),
+    (
+        9,
+        """
+        CREATE TABLE IF NOT EXISTS x_pairing_codes (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash TEXT NOT NULL UNIQUE,
+            expires_at TEXT NOT NULL,
+            used_at TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_x_pairing_codes_user ON x_pairing_codes(user_id);
+        CREATE INDEX IF NOT EXISTS idx_x_pairing_codes_expires ON x_pairing_codes(expires_at);
+
+        ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'full';
+        """,
+    ),
 ]
 
 

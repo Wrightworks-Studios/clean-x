@@ -14,6 +14,13 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from .config import Settings
+from .cookie_parser import (
+    looks_like_curl_or_headers,
+    parse_cookie_pairs,
+    parse_x_credentials_input,
+    sanitize_cookie_header,
+    unquote_cookie_value,
+)
 from .crypto import CryptoManager
 from .db import Database, utc_now_iso
 from .twitter_inprocess import InProcessTwitterPool
@@ -73,35 +80,8 @@ def validate_cursor(cursor: str | None) -> str | None:
     return cursor
 
 
-def sanitize_cookie_header(raw: str) -> str:
-    cleaned = raw.replace("\r", "").replace("\n", "").strip()
-    if cleaned.lower().startswith("cookie:"):
-        cleaned = cleaned.split(":", 1)[1].strip()
-    return cleaned
-
-
-def unquote_cookie_value(val: str) -> str:
-    v = val.strip()
-    if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
-        return v[1:-1]
-    return v
-
-
 def parse_cookie_header(raw: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    cleaned = sanitize_cookie_header(raw)
-    for part in cleaned.split(";"):
-        item = part.strip()
-        if not item or "=" not in item:
-            continue
-        k, v = item.split("=", 1)
-        k = k.strip()
-        v = v.strip()
-        if k in ("auth_token", "ct0"):
-            v = unquote_cookie_value(v)
-        if k and v:
-            parsed[k] = v
-    return parsed
+    return parse_cookie_pairs(raw)
 
 
 def normalize_x_credentials(
@@ -109,11 +89,34 @@ def normalize_x_credentials(
     auth_token: str | None,
     ct0: str | None,
     cookie_string: str | None,
+    raw_input: str | None = None,
 ) -> dict[str, str]:
-    raw_cookie = sanitize_cookie_header(cookie_string or "")
     tok = unquote_cookie_value(auth_token or "")
     csrf = unquote_cookie_value(ct0 or "")
 
+    # Support Paste-as-cURL (bash/cmd), raw HTTP headers, or Cookie strings via raw_input
+    # or when a cURL command / header block is pasted directly into cookie_string.
+    candidate_raw = (raw_input or "").strip()
+    if candidate_raw or looks_like_curl_or_headers(cookie_string):
+        parsed_res = parse_x_credentials_input(candidate_raw or cookie_string)
+        resolved_auth = tok or (parsed_res.auth_token or "")
+        resolved_ct0 = csrf or (parsed_res.ct0 or "")
+        if not resolved_auth or not resolved_ct0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=parsed_res.error or "Cookie header must include both 'auth_token' and 'ct0'.",
+            )
+        rebuilt = parse_cookie_pairs(parsed_res.cookie_string or "")
+        rebuilt["auth_token"] = resolved_auth
+        rebuilt["ct0"] = resolved_ct0
+        effective_cookie = "; ".join(f"{k}={v}" for k, v in rebuilt.items())
+        return {
+            "auth_token": resolved_auth,
+            "ct0": resolved_ct0,
+            "cookie_string": effective_cookie,
+        }
+
+    raw_cookie = sanitize_cookie_header(cookie_string or "")
     if raw_cookie:
         parsed = parse_cookie_header(raw_cookie)
         resolved_auth = tok or parsed.get("auth_token", "")
@@ -141,7 +144,7 @@ def normalize_x_credentials(
 
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
-        detail="Provide either a full Cookie header or both auth_token and ct0.",
+        detail="Provide a cURL command, a full Cookie header, or both auth_token and ct0.",
     )
 
 
@@ -499,6 +502,7 @@ class TwitterService:
         auth_token: str | None = None,
         ct0: str | None = None,
         cookie_string: str | None = None,
+        raw_input: str | None = None,
         use_local_browser: bool = False,
         local_browser: str | None = None,
     ) -> None:
@@ -520,27 +524,34 @@ class TwitterService:
                     """
                     UPDATE users
                     SET x_cookies_enc = NULL, x_use_local_browser = 1, x_local_browser = ?,
+                        x_connected_at = ?,
                         bg_refresh_status = NULL, bg_refresh_note = NULL, bg_refresh_backoff_until = NULL,
                         updated_at = ?
                     WHERE id = ?
                     """,
-                    (browser, now, user_id),
+                    (browser, now, now, user_id),
                 )
             self.invalidate_user_session(user_id)
             return
 
-        creds = normalize_x_credentials(auth_token=auth_token, ct0=ct0, cookie_string=cookie_string)
+        creds = normalize_x_credentials(
+            auth_token=auth_token,
+            ct0=ct0,
+            cookie_string=cookie_string,
+            raw_input=raw_input,
+        )
         encrypted = self.crypto.encrypt_json(creds)
         with self.db.write() as conn:
             conn.execute(
                 """
                 UPDATE users
                 SET x_cookies_enc = ?, x_use_local_browser = 0, x_local_browser = NULL,
+                    x_connected_at = ?,
                     bg_refresh_status = NULL, bg_refresh_note = NULL, bg_refresh_backoff_until = NULL,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (encrypted, now, user_id),
+                (encrypted, now, now, user_id),
             )
         self.invalidate_user_session(user_id)
 

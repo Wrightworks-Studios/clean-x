@@ -1,15 +1,20 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   KeyRound,
   Languages,
   Link2,
+  Puzzle,
+  RefreshCw,
   Shield,
   Smartphone,
   Sparkles,
+  Terminal,
   Trash2,
   Users,
   Wand2,
@@ -25,7 +30,9 @@ import type {
   TranslateTargetLang,
   UsageStats,
   UserPublic,
+  XPairStartResponse,
 } from "../types";
+import { parseCookieInput } from "../utils/cookieParser";
 import {
   baseUrlPlaceholderForProvider,
   formatReasoningEffortLabel,
@@ -49,11 +56,53 @@ interface SettingsPageProps {
   isIos: boolean;
   onInstallApp: () => Promise<boolean>;
   initialTab?: SettingsTab;
+  initialCredMode?: XCredMode;
+  initialTokens?: ApiTokenInfo[];
+  initialPairData?: XPairStartResponse | null;
+  initialCurlInput?: string;
   overlayOpen?: boolean;
   headroomResetKey?: number;
+  xCredentialsTick?: number;
 }
 
 type SettingsTab = "x" | "jev" | "account" | "admin";
+export type XCredMode = "extension" | "curl" | "manual" | "browser";
+
+export function resolveDefaultCredMode(
+  allowLocalBrowserCookies: boolean,
+  xUseLocalBrowser: boolean
+): XCredMode {
+  if (allowLocalBrowserCookies) return "browser";
+  if (xUseLocalBrowser) return "manual";
+  return "extension";
+}
+
+export function formatCountdownSeconds(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+export const TokenScopeBadge: React.FC<{ scope?: string }> = ({ scope }) => {
+  const isCookieSync = (scope || "full").toLowerCase() === "cookie_sync";
+  return (
+    <span
+      title={
+        isCookieSync
+          ? "Least-privilege token restricted to PUT /api/twitter/credentials and GET /api/twitter/status"
+          : "Full API access token"
+      }
+      className={`ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
+        isCookieSync
+          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+          : "bg-[#1d9bf0]/15 text-[#1d9bf0] border-[#1d9bf0]/30"
+      }`}
+    >
+      {isCookieSync ? "Cookie Sync Only" : "Full Access"}
+    </span>
+  );
+};
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   user,
@@ -66,8 +115,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   isIos,
   onInstallApp,
   initialTab = "x",
+  initialCredMode,
+  initialTokens = [],
+  initialPairData = null,
+  initialCurlInput = "",
   overlayOpen = false,
   headroomResetKey = 0,
+  xCredentialsTick = 0,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const headerRef = useRef<HTMLElement | null>(null);
@@ -83,15 +137,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   // X Account state
-  const [credMode, setCredMode] = useState<"tokens" | "header" | "browser">(
-    user.x_use_local_browser ? "browser" : "tokens"
+  const [credMode, setCredMode] = useState<XCredMode>(
+    initialCredMode ?? resolveDefaultCredMode(allowLocalBrowserCookies, user.x_use_local_browser)
   );
   const [authToken, setAuthToken] = useState("");
   const [ct0, setCt0] = useState("");
-  const [cookieHeader, setCookieHeader] = useState("");
+  const [curlInput, setCurlInput] = useState(initialCurlInput);
   const [localBrowser, setLocalBrowser] = useState(user.x_local_browser || "brave");
   const [savingX, setSavingX] = useState(false);
   const [testingX, setTestingX] = useState(false);
+
+  // Companion Browser Extension pairing state
+  const [pairData, setPairData] = useState<XPairStartResponse | null>(initialPairData);
+  const [startingPair, setStartingPair] = useState(false);
+  const [pairRemainingSec, setPairRemainingSec] = useState(initialPairData?.expires_in_seconds ?? 0);
+  const pairBaselineRef = useRef<{ connected: boolean; connectedAt: string | null } | null>(null);
+  const prevXTickRef = useRef(xCredentialsTick);
+
+  const parsedCurl = useMemo(() => parseCookieInput(curlInput), [curlInput]);
 
   // Jev & usage state
   const [jevInfo, setJevInfo] = useState<JevSettingsInfo | null>(null);
@@ -117,7 +180,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [savingPersonalLlm, setSavingPersonalLlm] = useState(false);
 
   // API Tokens & password
-  const [tokens, setTokens] = useState<ApiTokenInfo[]>([]);
+  const [tokens, setTokens] = useState<ApiTokenInfo[]>(initialTokens);
   const [newTokenName, setNewTokenName] = useState("");
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -208,29 +271,138 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (user.role === "admin") loadAdminData();
   }, [user.role]);
 
+  // Auto-refresh Settings & clear active pairing code when SSE reports extension pairing
+  useEffect(() => {
+    if (xCredentialsTick !== prevXTickRef.current) {
+      prevXTickRef.current = xCredentialsTick;
+      if (pairData) {
+        setPairData(null);
+        setPairRemainingSec(0);
+        pairBaselineRef.current = null;
+        setNotice(
+          user.x_screen_name
+            ? `Connected via Browser Extension as @${user.x_screen_name}!`
+            : "X session synced via Browser Extension!"
+        );
+      }
+      void loadSettingsData();
+    }
+  }, [xCredentialsTick]);
+
+  // Pairing code live 1s countdown & 2.5s connection polling while waiting for extension
+  useEffect(() => {
+    if (!pairData) {
+      setPairRemainingSec(0);
+      return;
+    }
+    const expiresMs = Date.parse(pairData.expires_at);
+    const computeRemaining = () => {
+      if (Number.isNaN(expiresMs)) return 0;
+      return Math.max(0, Math.ceil((expiresMs - Date.now()) / 1000));
+    };
+    setPairRemainingSec(computeRemaining());
+
+    const tickId = window.setInterval(() => {
+      setPairRemainingSec(computeRemaining());
+    }, 1000);
+
+    const pollId = window.setInterval(async () => {
+      if (computeRemaining() <= 0) return;
+      try {
+        const st = await api.getXStatus();
+        const base = pairBaselineRef.current;
+        const newlyConnected =
+          st.x_connected &&
+          (!base || !base.connected || (st.x_connected_at && st.x_connected_at !== base.connectedAt));
+        if (newlyConnected) {
+          setPairData(null);
+          setPairRemainingSec(0);
+          pairBaselineRef.current = null;
+          await loadSettingsData();
+          setNotice(
+            st.screen_name
+              ? `Connected via Browser Extension as @${st.screen_name}!`
+              : "X session synced via Browser Extension!"
+          );
+        }
+      } catch {
+        // Ignore transient polling error
+      }
+    }, 2500);
+
+    return () => {
+      window.clearInterval(tickId);
+      window.clearInterval(pollId);
+    };
+  }, [pairData]);
+
   const copyText = (value: string, key: string) => {
     navigator.clipboard?.writeText(value);
     setCopiedId(key);
     setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 2000);
   };
 
+  const handleStartPairing = async () => {
+    setStartingPair(true);
+    setError(null);
+    setNotice(null);
+    try {
+      pairBaselineRef.current = {
+        connected: Boolean(user.x_connected),
+        connectedAt: user.x_connected_at ?? null,
+      };
+      const res = await api.startXPairing();
+      setPairData(res);
+      setPairRemainingSec(res.expires_in_seconds || 300);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to generate pairing code");
+    } finally {
+      setStartingPair(false);
+    }
+  };
+
   const handleSaveX = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (credMode === "extension") return;
     setSavingX(true);
     setError(null);
     setNotice(null);
     try {
+      if (credMode === "curl") {
+        if (!parsedCurl.valid) {
+          setError(parsedCurl.hint || "Paste a valid Copy as cURL command or Cookie header.");
+          setSavingX(false);
+          return;
+        }
+        const saved = await api.saveXCredentials({ raw_input: curlInput });
+        onUserUpdated(saved.user);
+        setCurlInput("");
+        setTestingX(true);
+        try {
+          const tested = await api.testXConnection();
+          onUserUpdated(tested.user);
+          setNotice(`Connected to X as @${tested.status.screenName || tested.status.name} (read-only).`);
+        } catch (testErr) {
+          setNotice("Encrypted X credentials saved.");
+          setError(
+            testErr instanceof ApiError
+              ? `Credentials saved, but connection test failed: ${testErr.message}`
+              : "Credentials saved, but connection test failed."
+          );
+        } finally {
+          setTestingX(false);
+        }
+        return;
+      }
+
       const payload =
         credMode === "browser"
           ? { use_local_browser: true, local_browser: localBrowser }
-          : credMode === "header"
-            ? { cookie_string: cookieHeader }
-            : { auth_token: authToken, ct0 };
+          : { auth_token: authToken, ct0 };
       const res = await api.saveXCredentials(payload);
       onUserUpdated(res.user);
       setAuthToken("");
       setCt0("");
-      setCookieHeader("");
       setNotice("Encrypted X credentials saved. Click Test Connection to verify your @handle.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to save X credentials");
@@ -658,30 +830,70 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               )}
             </section>
 
-            <form onSubmit={handleSaveX} className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-3.5">
-              <div className="flex flex-wrap gap-2">
+            <div className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-4">
+              {/* 3 Clear X Account Connection Tabs (+ Local Browser in Dev Mode) */}
+              <div className="flex flex-wrap gap-2" role="tablist" aria-label="X Account connection methods">
                 <button
                   type="button"
-                  onClick={() => setCredMode("tokens")}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
-                    credMode === "tokens" ? "bg-[#1d9bf0] border-[#1d9bf0] text-white" : "xc-bg xc-border xc-muted"
+                  role="tab"
+                  aria-selected={credMode === "extension"}
+                  onClick={() => {
+                    setCredMode("extension");
+                    setError(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                    credMode === "extension" ? "bg-[#1d9bf0] border-[#1d9bf0] text-white" : "xc-bg xc-border xc-muted"
                   }`}
                 >
-                  auth_token + ct0
+                  <Puzzle className="w-3.5 h-3.5" />
+                  <span>Browser Extension</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      credMode === "extension" ? "bg-white/20 text-white" : "bg-[#1d9bf0]/15 text-[#1d9bf0]"
+                    }`}
+                  >
+                    1-Click
+                  </span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCredMode("header")}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
-                    credMode === "header" ? "bg-[#1d9bf0] border-[#1d9bf0] text-white" : "xc-bg xc-border xc-muted"
+                  role="tab"
+                  aria-selected={credMode === "curl"}
+                  onClick={() => {
+                    setCredMode("curl");
+                    setError(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                    credMode === "curl" ? "bg-[#1d9bf0] border-[#1d9bf0] text-white" : "xc-bg xc-border xc-muted"
                   }`}
                 >
-                  Full Cookie Header
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span>Paste as cURL</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={credMode === "manual"}
+                  onClick={() => {
+                    setCredMode("manual");
+                    setError(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                    credMode === "manual" ? "bg-[#1d9bf0] border-[#1d9bf0] text-white" : "xc-bg xc-border xc-muted"
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Manual Tokens</span>
                 </button>
                 {allowLocalBrowserCookies && (
                   <button
                     type="button"
-                    onClick={() => setCredMode("browser")}
+                    role="tab"
+                    aria-selected={credMode === "browser"}
+                    onClick={() => {
+                      setCredMode("browser");
+                      setError(null);
+                    }}
                     className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
                       credMode === "browser" ? "bg-[#1d9bf0] border-[#1d9bf0] text-white" : "xc-bg xc-border xc-muted"
                     }`}
@@ -691,97 +903,277 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 )}
               </div>
 
-              {credMode === "tokens" && (
-                <div className="grid grid-cols-1 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold xc-muted mb-1">auth_token</label>
-                    <input
-                      type="password"
-                      required
-                      value={authToken}
-                      onChange={(e) => setAuthToken(e.target.value)}
-                      placeholder="Paste auth_token value from x.com cookies"
-                      className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text font-mono"
-                    />
+              {/* TAB A: COMPANION BROWSER EXTENSION (1-CLICK PAIRING + AUTO-SYNC) */}
+              {credMode === "extension" && (
+                <div className="flex flex-col gap-3.5">
+                  <div className="p-3.5 rounded-xl xc-bg border xc-border flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-extrabold xc-text">Step 1 — Install Clean-X Session Sync (Brave / Chrome / Edge)</div>
+                        <p className="text-[11px] xc-muted mt-0.5 leading-relaxed">
+                          Unzip → open <code className="xc-text">brave://extensions</code> or{" "}
+                          <code className="xc-text">chrome://extensions</code> → enable <strong>Developer mode</strong> → click{" "}
+                          <strong>Load unpacked</strong>.
+                        </p>
+                      </div>
+                      <a
+                        href="/api/twitter/extension.zip"
+                        download="clean-x-extension.zip"
+                        className="px-3.5 py-2 rounded-full border border-[#1d9bf0]/40 bg-[#1d9bf0]/10 hover:bg-[#1d9bf0]/20 text-[#1d9bf0] text-xs font-bold flex items-center gap-1.5 shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download Extension (.zip)
+                      </a>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold xc-muted mb-1">ct0</label>
-                    <input
-                      type="password"
-                      required
-                      value={ct0}
-                      onChange={(e) => setCt0(e.target.value)}
-                      placeholder="Paste ct0 value from x.com cookies"
-                      className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text font-mono"
-                    />
+
+                  <div className="p-3.5 rounded-xl xc-bg border xc-border flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-extrabold xc-text">Step 2 — Pair Your Browser (Single-Use 5m Code)</div>
+                        <p className="text-[11px] xc-muted mt-0.5">
+                          Auto-syncs securely if X rotates your cookies using a least-privilege{" "}
+                          <code className="xc-text">Cookie Sync Only</code> token you can revoke anytime.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={startingPair}
+                        onClick={handleStartPairing}
+                        className="px-4 py-2 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 shrink-0 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${startingPair ? "animate-spin" : ""}`} />
+                        {startingPair ? "Generating…" : pairData ? "Regenerate Code" : "Generate Pairing Code"}
+                      </button>
+                    </div>
+
+                    {pairData && (
+                      <div className="p-3.5 rounded-xl border border-[#1d9bf0]/30 bg-[#1d9bf0]/5 flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider font-bold xc-muted">Pairing Code</div>
+                            <div
+                              data-testid="pairing-code-display"
+                              className="text-xl sm:text-2xl font-mono font-extrabold tracking-widest xc-text mt-0.5 select-all"
+                            >
+                              {pairData.code}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2.5 py-1 rounded-full text-xs font-bold flex items-center gap-1 border ${
+                                pairRemainingSec <= 0
+                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                  : pairRemainingSec <= 60
+                                    ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                    : "xc-bg xc-border xc-text"
+                              }`}
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                              {pairRemainingSec > 0 ? formatCountdownSeconds(pairRemainingSec) : "Expired"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => copyText(pairData.code, "pair-code")}
+                              className="px-2.5 py-1 rounded-lg xc-bg border xc-border text-xs xc-text flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedId === "pair-code" ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              Code
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={pairRemainingSec <= 0}
+                            onClick={() => copyText(pairData.pair_bundle, "pair-bundle")}
+                            className="px-4 py-2 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            {copiedId === "pair-bundle" ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {copiedId === "pair-bundle" ? "Quick-Connect Bundle Copied!" : "Copy Quick-Connect Bundle"}
+                          </button>
+                          {pairRemainingSec > 0 && (
+                            <span className="text-[11px] xc-muted">
+                              Paste into the extension popup — fills Server URL &amp; Code automatically. Waiting for sync…
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
 
-              {credMode === "header" && (
-                <div>
-                  <label className="block text-xs font-semibold xc-muted mb-1">
-                    Full Cookie Header (from Network tab on x.com)
-                  </label>
-                  <textarea
-                    required
-                    rows={3}
-                    value={cookieHeader}
-                    onChange={(e) => setCookieHeader(e.target.value)}
-                    placeholder="auth_token=...; ct0=...; guest_id=...;"
-                    className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-xs xc-text font-mono"
-                  />
-                </div>
-              )}
+              {/* TAB B: PASTE AS CURL / COOKIE HEADER (NO INSTALL) */}
+              {credMode === "curl" && (
+                <form onSubmit={handleSaveX} className="flex flex-col gap-3">
+                  <div>
+                    <label htmlFor="curl-cookie-input" className="block text-xs font-bold xc-text mb-1">
+                      Paste DevTools “Copy as cURL” or Raw Cookie Header (No Install)
+                    </label>
+                    <p className="text-[11px] xc-muted mb-2 leading-relaxed">
+                      On <strong>https://x.com</strong>, open DevTools (<kbd className="px-1 py-0.5 rounded border xc-border font-mono text-[10px]">⌥⌘I</kbd> / F12) →{" "}
+                      <strong>Network</strong> → right-click any <code className="xc-text">x.com</code> request →{" "}
+                      <strong>Copy → Copy as cURL</strong> (bash or Windows cmd), or paste a raw <code className="xc-text">Cookie:</code> header.
+                    </p>
+                    <textarea
+                      id="curl-cookie-input"
+                      required
+                      rows={5}
+                      value={curlInput}
+                      onChange={(e) => setCurlInput(e.target.value)}
+                      placeholder={"curl 'https://x.com/i/api/graphql/...' \\\n  -H 'cookie: auth_token=...; ct0=...;'\n\n— or —\n\nCookie: auth_token=...; ct0=..."}
+                      className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-xs xc-text font-mono"
+                    />
+                  </div>
 
-              {credMode === "browser" && (
-                <div>
-                  <label className="block text-xs font-semibold xc-muted mb-1">Local Browser</label>
-                  <select
-                    value={localBrowser}
-                    onChange={(e) => setLocalBrowser(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text"
+                  {curlInput.trim() && (
+                    <div
+                      data-testid="curl-parse-feedback"
+                      className={`px-3 py-2 rounded-xl border text-xs flex items-start gap-2 ${
+                        parsedCurl.valid
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                          : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                      }`}
+                    >
+                      {parsedCurl.valid ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                      )}
+                      <div>
+                        <div className="font-bold">{parsedCurl.summary}</div>
+                        {parsedCurl.valid ? (
+                          <div className="text-[11px] opacity-85 mt-0.5">
+                            Parsed {parsedCurl.cookieCount} cookies locally — only sanitized cookies are sent and Fernet-encrypted on the server.
+                          </div>
+                        ) : (
+                          parsedCurl.hint && <div className="text-[11px] opacity-90 mt-0.5">{parsedCurl.hint}</div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingX || testingX || !parsedCurl.valid}
+                    className="self-start px-5 py-2 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                   >
-                    <option value="brave">Brave</option>
-                    <option value="chrome">Chrome</option>
-                    <option value="firefox">Firefox</option>
-                    <option value="arc">Arc</option>
-                    <option value="edge">Edge</option>
-                  </select>
-                </div>
+                    {savingX
+                      ? "Encrypting & Saving…"
+                      : testingX
+                        ? "Testing X Connection…"
+                        : "Save & Test Connection"}
+                  </button>
+                </form>
               )}
 
-              <button
-                type="submit"
-                disabled={savingX}
-                className="self-start px-5 py-2 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-              >
-                {savingX ? "Encrypting & Saving…" : "Save Encrypted Credentials"}
-              </button>
+              {/* TAB C: MANUAL TOKENS (auth_token + ct0) */}
+              {credMode === "manual" && (
+                <form onSubmit={handleSaveX} className="flex flex-col gap-3.5">
+                  <div className="grid grid-cols-1 gap-3">
+                    <div>
+                      <label htmlFor="manual-auth-token" className="block text-xs font-semibold xc-muted mb-1">
+                        auth_token
+                      </label>
+                      <input
+                        id="manual-auth-token"
+                        type="password"
+                        required
+                        value={authToken}
+                        onChange={(e) => setAuthToken(e.target.value)}
+                        placeholder="Paste auth_token value from x.com cookies"
+                        className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="manual-ct0" className="block text-xs font-semibold xc-muted mb-1">
+                        ct0
+                      </label>
+                      <input
+                        id="manual-ct0"
+                        type="password"
+                        required
+                        value={ct0}
+                        onChange={(e) => setCt0(e.target.value)}
+                        placeholder="Paste ct0 value from x.com cookies"
+                        className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text font-mono"
+                      />
+                    </div>
+                  </div>
 
-              {/* Step-by-step Brave/Chrome DevTools Instructions */}
-              <div className="mt-2 pt-3 border-t xc-border text-xs xc-muted space-y-1.5">
-                <div className="font-bold xc-text">How to grab cookies in Brave / Chrome (30 seconds):</div>
-                <ol className="list-decimal list-inside space-y-1">
-                  <li>
-                    Open <strong>https://x.com</strong> while signed into your account and press{" "}
-                    <kbd className="px-1 py-0.5 rounded border xc-border font-mono text-[10px]">⌥⌘I</kbd> (or F12) to open DevTools.
-                  </li>
-                  <li>
-                    Go to <strong>Application → Storage → Cookies → https://x.com</strong>.
-                  </li>
-                  <li>
-                    Copy the values of <code className="xc-text">auth_token</code> and <code className="xc-text">ct0</code> and paste them above — or copy the full <code className="xc-text">Cookie</code> request header from any X API request in the Network tab.
-                  </li>
-                </ol>
-                <div className="pt-2">
-                  <span className="font-semibold xc-text">Or 1-command Brave sync from macOS/Linux:</span>
-                  <pre className="mt-1 p-2.5 rounded-xl xc-bg border xc-border overflow-x-auto text-[11px] xc-text">
-                    {`CLEAN_X_TOKEN="<YOUR_API_TOKEN>" python3 scripts/sync_brave_cookies.py --url ${origin} --verify`}
-                  </pre>
-                </div>
-              </div>
-            </form>
+                  <button
+                    type="submit"
+                    disabled={savingX}
+                    className="self-start px-5 py-2 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingX ? "Encrypting & Saving…" : "Save Encrypted Credentials"}
+                  </button>
+
+                  <div className="mt-1 pt-3 border-t xc-border text-xs xc-muted space-y-1.5">
+                    <div className="font-bold xc-text">How to copy auth_token &amp; ct0 manually:</div>
+                    <ol className="list-decimal list-inside space-y-1">
+                      <li>
+                        Open <strong>https://x.com</strong> while signed in and open DevTools (
+                        <kbd className="px-1 py-0.5 rounded border xc-border font-mono text-[10px]">⌥⌘I</kbd> or F12).
+                      </li>
+                      <li>
+                        Go to <strong>Application → Storage → Cookies → https://x.com</strong> and copy{" "}
+                        <code className="xc-text">auth_token</code> and <code className="xc-text">ct0</code>.
+                      </li>
+                    </ol>
+                    <div className="pt-2">
+                      <span className="font-semibold xc-text">Or 1-command CLI sync (macOS / Linux):</span>
+                      <pre className="mt-1 p-2.5 rounded-xl xc-bg border xc-border overflow-x-auto text-[11px] xc-text">
+                        {`CLEAN_X_TOKEN="<YOUR_API_TOKEN>" uv run --with browser-cookie3 python scripts/sync_brave_cookies.py --url ${origin} --verify`}
+                      </pre>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* OPTIONAL TAB D: LOCAL BROWSER (DEV MODE ONLY) */}
+              {credMode === "browser" && allowLocalBrowserCookies && (
+                <form onSubmit={handleSaveX} className="flex flex-col gap-3.5">
+                  <div>
+                    <label htmlFor="local-browser-select" className="block text-xs font-semibold xc-muted mb-1">
+                      Local Browser (Dev Mode)
+                    </label>
+                    <select
+                      id="local-browser-select"
+                      value={localBrowser}
+                      onChange={(e) => setLocalBrowser(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text"
+                    >
+                      <option value="brave">Brave</option>
+                      <option value="chrome">Chrome</option>
+                      <option value="firefox">Firefox</option>
+                      <option value="arc">Arc</option>
+                      <option value="edge">Edge</option>
+                    </select>
+                    <p className="text-[11px] xc-muted mt-1">
+                      Reads local browser cookies directly via <code className="xc-text">ALLOW_LOCAL_BROWSER_COOKIES=true</code> (local development only).
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingX}
+                    className="self-start px-5 py-2 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingX ? "Saving…" : "Use Local Browser Cookies"}
+                  </button>
+                </form>
+              )}
+            </div>
           </>
         )}
 
@@ -1309,15 +1701,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
               <div className="flex flex-col gap-2">
                 {tokens.map((t) => (
-                  <div key={t.id} className="flex items-center justify-between p-2.5 rounded-xl xc-bg border xc-border text-xs">
-                    <div>
+                  <div key={t.id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl xc-bg border xc-border text-xs">
+                    <div className="flex flex-wrap items-center gap-y-1 min-w-0">
                       <span className="font-bold xc-text">{t.name}</span>
+                      <TokenScopeBadge scope={t.scope} />
                       <span className="ml-2 font-mono xc-muted">{t.token_prefix}…</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleRevokeToken(t.id)}
-                      className="text-rose-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-rose-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Revoke

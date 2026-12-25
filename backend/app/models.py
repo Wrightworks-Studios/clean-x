@@ -140,8 +140,20 @@ class XCredentialsRequest(BaseModel):
     auth_token: str | None = None
     ct0: str | None = None
     cookie_string: str | None = None
+    raw_input: str | None = None
     use_local_browser: bool = False
     local_browser: str | None = None
+
+
+class XPairExchangeRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=64)
+    cookie_string: str | None = None
+    auth_token: str | None = None
+    ct0: str | None = None
+    raw_input: str | None = None
+    request_sync_token: bool = False
+    device_label: str | None = Field(default=None, max_length=64)
+    verify: bool = True
 
 
 class UserPreferencesUpdate(BaseModel):

@@ -294,7 +294,7 @@ def list_api_tokens(
     db: Database = request.app.state.db
     rows = db.fetch_all(
         """
-        SELECT id, name, token_prefix, created_at, last_used_at, revoked_at
+        SELECT id, name, COALESCE(scope, 'full') AS scope, token_prefix, created_at, last_used_at, revoked_at
         FROM api_tokens
         WHERE user_id = ? AND revoked_at IS NULL
         ORDER BY created_at DESC

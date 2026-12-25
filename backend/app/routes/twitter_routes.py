@@ -3,23 +3,39 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import re
+import secrets
+import uuid
+import zipfile
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
-from ..auth import get_current_user, get_user_by_id, user_row_to_public
+from ..auth import (
+    AuthRateLimiter,
+    create_api_token,
+    get_client_ip,
+    get_cookie_sync_user,
+    get_current_user,
+    get_public_base_url,
+    get_user_by_id,
+    hash_token,
+    user_row_to_public,
+)
 from ..config import Settings
 from ..crypto import CryptoManager
-from ..db import Database
+from ..db import Database, utc_now_iso
 from ..events import EventBus
 from ..filtering import FilterEngine
-from ..models import RefreshFeedRequest, XCredentialsRequest
+from ..models import RefreshFeedRequest, XCredentialsRequest, XPairExchangeRequest
 from ..translation import (
     get_cached_translations,
     get_user_target_lang,
     is_translation_llm_configured,
 )
-from ..twitter_service import TwitterService, _TWEET_ID_RE
+from ..twitter_service import TwitterService, _TWEET_ID_RE, normalize_x_credentials
 
 router = APIRouter(prefix="/api/twitter", tags=["twitter"])
 
@@ -28,6 +44,82 @@ MAX_PAGINATED_FETCH_COUNT = 25
 MAX_THREAD_REPLIES_PER_BATCH = 20
 THREAD_INLINE_REPLY_BATCH = 6
 THREAD_INLINE_DEADLINE_SECONDS = 3.5
+
+# Companion browser extension pairing & deterministic archive constants
+_CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_CROCKFORD_SET = frozenset(_CROCKFORD_ALPHABET)
+_PAIRING_CODE_LENGTH = 12  # 60 bits of entropy
+_PAIRING_TTL_SECONDS = 300  # 5 minutes
+_DEVICE_LABEL_SAFE_RE = re.compile(r"[^A-Za-z0-9 ._\-()/]+")
+ALLOWED_EXTENSION_FILES: tuple[str, ...] = (
+    "background.js",
+    "icons/icon-128.png",
+    "icons/icon-16.png",
+    "icons/icon-48.png",
+    "manifest.json",
+    "popup.css",
+    "popup.html",
+    "popup.js",
+)
+
+
+def _generate_pairing_code() -> tuple[str, str]:
+    """Generate a 12-char Crockford Base32 pairing code (60 bits entropy).
+
+    Returns (normalized_12_chars, formatted_XXXX-XXXX-XXXX).
+    """
+    raw = "".join(secrets.choice(_CROCKFORD_ALPHABET) for _ in range(_PAIRING_CODE_LENGTH))
+    formatted = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
+    return raw, formatted
+
+
+def _normalize_pairing_code(raw: str) -> str | None:
+    cleaned = re.sub(r"[\s\-]+", "", (raw or "").strip()).upper()
+    cleaned = cleaned.replace("O", "0").replace("I", "1").replace("L", "1")
+    if len(cleaned) != _PAIRING_CODE_LENGTH:
+        return None
+    if any(ch not in _CROCKFORD_SET for ch in cleaned):
+        return None
+    return cleaned
+
+
+def _build_extension_zip(settings: Settings) -> bytes:
+    """Deterministically package strictly whitelisted extension files into an in-memory ZIP."""
+    base = settings.extension_dir.resolve()
+    if not base.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Companion browser extension assets are not available on this server.",
+        )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for rel_path in ALLOWED_EXTENSION_FILES:
+            raw_candidate = base / rel_path
+            if raw_candidate.is_symlink():
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Invalid extension asset configuration.",
+                )
+            candidate = raw_candidate.resolve()
+            try:
+                candidate.relative_to(base)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Invalid extension asset path.",
+                ) from exc
+            if not candidate.is_file():
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Missing extension asset: {rel_path}",
+                )
+            zinfo = zipfile.ZipInfo(filename=rel_path, date_time=(2026, 1, 1, 0, 0, 0))
+            zinfo.compress_type = zipfile.ZIP_DEFLATED
+            zinfo.external_attr = 0o644 << 16
+            zf.writestr(zinfo, candidate.read_bytes())
+
+    return buf.getvalue()
 
 
 class ScoreThreadRepliesRequest(BaseModel):
@@ -160,25 +252,251 @@ async def _score_thread_replies_hybrid(
     return result
 
 
+@router.get("/status")
+def get_x_status(
+    user: dict = Depends(get_cookie_sync_user),
+) -> dict:
+    connected = bool(user.get("x_cookies_enc")) or bool(user.get("x_use_local_browser"))
+    return {
+        "connected": connected,
+        "x_connected": connected,
+        "screen_name": user.get("x_screen_name"),
+        "x_screen_name": user.get("x_screen_name"),
+        "x_display_name": user.get("x_display_name"),
+        "x_profile_image_url": user.get("x_profile_image_url"),
+        "x_connected_at": user.get("x_connected_at"),
+        "x_use_local_browser": bool(user.get("x_use_local_browser", 0)),
+        "x_local_browser": user.get("x_local_browser"),
+    }
+
+
 @router.put("/credentials")
-def save_x_credentials(
+async def save_x_credentials(
     body: XCredentialsRequest,
     request: Request,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(get_cookie_sync_user),
 ) -> dict:
+    token_scope = getattr(request.state, "auth_token_scope", "full")
+    if token_scope == "cookie_sync" and body.use_local_browser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cookie sync tokens cannot modify local browser settings.",
+        )
     twitter: TwitterService = request.app.state.twitter
     db: Database = request.app.state.db
+    events: EventBus = request.app.state.events
     twitter.save_user_credentials(
         user["id"],
         auth_token=body.auth_token,
         ct0=body.ct0,
         cookie_string=body.cookie_string,
+        raw_input=body.raw_input,
         use_local_browser=body.use_local_browser,
         local_browser=body.local_browser,
     )
     updated = get_user_by_id(db, user["id"])
     assert updated is not None
+    await events.publish(
+        user["id"],
+        "x_credentials_updated",
+        {
+            "x_connected": bool(updated.get("x_cookies_enc")) or bool(updated.get("x_use_local_browser")),
+            "screen_name": updated.get("x_screen_name"),
+            "x_connected_at": updated.get("x_connected_at"),
+            "source": "cookie_sync" if token_scope == "cookie_sync" else "settings",
+        },
+    )
+    if token_scope == "cookie_sync":
+        return {
+            "ok": True,
+            "x_connected": True,
+            "screen_name": updated.get("x_screen_name"),
+            "x_connected_at": updated.get("x_connected_at"),
+        }
     return {"ok": True, "user": user_row_to_public(updated)}
+
+
+@router.post("/pair/start")
+def start_x_pairing(
+    request: Request,
+    user: dict = Depends(get_current_user),
+) -> dict:
+    db: Database = request.app.state.db
+    settings: Settings = request.app.state.settings
+    normalized, formatted = _generate_pairing_code()
+    code_hash = hash_token(normalized)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    expires = now + timedelta(seconds=_PAIRING_TTL_SECONDS)
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    expires_iso = expires.isoformat().replace("+00:00", "Z")
+    pair_id = str(uuid.uuid4())
+
+    with db.write() as conn:
+        # Keep at most 1 active unused pairing code per user and prune expired entries
+        conn.execute("DELETE FROM x_pairing_codes WHERE expires_at <= ?", (now_iso,))
+        conn.execute("DELETE FROM x_pairing_codes WHERE user_id = ? AND used_at IS NULL", (user["id"],))
+        conn.execute(
+            """
+            INSERT INTO x_pairing_codes (id, user_id, code_hash, expires_at, used_at, created_at)
+            VALUES (?, ?, ?, ?, NULL, ?)
+            """,
+            (pair_id, user["id"], code_hash, expires_iso, now_iso),
+        )
+
+    server_url = get_public_base_url(request, settings)
+    pair_bundle = f"cleanx-pair|{server_url}|{formatted}"
+    return {
+        "code": formatted,
+        "expires_at": expires_iso,
+        "expires_in_seconds": _PAIRING_TTL_SECONDS,
+        "server_url": server_url,
+        "pair_bundle": pair_bundle,
+    }
+
+
+@router.post("/pair/exchange")
+async def exchange_x_pairing(
+    body: XPairExchangeRequest,
+    request: Request,
+) -> dict:
+    limiter: AuthRateLimiter | None = getattr(request.app.state, "auth_rate_limiter", None)
+    if limiter is not None:
+        limiter.check("twitter_pair_exchange", get_client_ip(request), limit=5, window_seconds=60)
+
+    # Validate credentials shape before touching/consuming the pairing code (never logs raw values)
+    creds = normalize_x_credentials(
+        auth_token=body.auth_token,
+        ct0=body.ct0,
+        cookie_string=body.cookie_string,
+        raw_input=body.raw_input,
+    )
+
+    normalized_code = _normalize_pairing_code(body.code)
+    if not normalized_code:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Pairing code is invalid, expired, or already used.",
+        )
+
+    db: Database = request.app.state.db
+    twitter: TwitterService = request.app.state.twitter
+    events: EventBus = request.app.state.events
+    code_hash = hash_token(normalized_code)
+    now_iso = utc_now_iso()
+
+    with db.write() as conn:
+        cur = conn.execute(
+            """
+            UPDATE x_pairing_codes
+            SET used_at = ?
+            WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+            """,
+            (now_iso, code_hash, now_iso),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Pairing code is invalid, expired, or already used.",
+            )
+        row = conn.execute(
+            "SELECT user_id FROM x_pairing_codes WHERE code_hash = ?",
+            (code_hash,),
+        ).fetchone()
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Pairing code is invalid, expired, or already used.",
+        )
+
+    user_id = str(row["user_id"])
+    user = get_user_by_id(db, user_id)
+    if not user or not user.get("is_active"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is unavailable or deactivated.",
+        )
+
+    twitter.save_user_credentials(
+        user_id,
+        auth_token=creds["auth_token"],
+        ct0=creds["ct0"],
+        cookie_string=creds.get("cookie_string"),
+    )
+
+    updated = get_user_by_id(db, user_id)
+    assert updated is not None
+
+    verified = False
+    verify_warning: str | None = None
+    screen_name: str | None = updated.get("x_screen_name")
+    display_name: str | None = updated.get("x_display_name")
+
+    if body.verify:
+        try:
+            status_info = await twitter.test_connection(updated)
+            verified = bool(status_info.get("authenticated", True))
+            screen_name = status_info.get("screenName") or screen_name
+            display_name = status_info.get("name") or display_name
+            updated = get_user_by_id(db, user_id) or updated
+        except HTTPException as exc:
+            verify_warning = str(exc.detail)
+        except Exception:
+            verify_warning = "Credentials saved, but live X verification did not complete."
+
+    sync_token: str | None = None
+    if body.request_sync_token:
+        clean_label = _DEVICE_LABEL_SAFE_RE.sub("", (body.device_label or "").strip()).strip()[:40]
+        if clean_label:
+            token_name = (
+                clean_label
+                if clean_label.lower().startswith("browser extension")
+                else f"Browser Extension ({clean_label})"
+            )
+        else:
+            token_name = "Browser Extension (Auto-Sync)"
+        _, sync_token = create_api_token(db, user_id, token_name, scope="cookie_sync")
+
+    await events.publish(
+        user_id,
+        "x_credentials_updated",
+        {
+            "x_connected": True,
+            "screen_name": screen_name,
+            "x_connected_at": updated.get("x_connected_at"),
+            "source": "extension_pair",
+        },
+    )
+
+    resp_payload: dict = {
+        "ok": True,
+        "screen_name": screen_name,
+        "display_name": display_name,
+        "verified": verified,
+        "x_connected_at": updated.get("x_connected_at"),
+    }
+    if sync_token:
+        resp_payload["sync_token"] = sync_token
+    if verify_warning:
+        resp_payload["verify_warning"] = verify_warning
+    return resp_payload
+
+
+@router.get("/extension.zip")
+def download_extension_zip(
+    request: Request,
+    _user: dict = Depends(get_current_user),
+) -> Response:
+    settings: Settings = request.app.state.settings
+    zip_bytes = _build_extension_zip(settings)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="clean-x-extension.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.delete("/credentials")
