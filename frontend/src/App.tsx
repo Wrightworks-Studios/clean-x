@@ -500,18 +500,33 @@ export const App: React.FC = () => {
     );
   }
 
+  const handleSelectSection = (nextSection: NavSection) => {
+    const hadOverlay = Boolean(activeThreadId || activeAuthorHandle || mobileFilterSheetOpen);
+    setActiveThreadId(null);
+    setActiveAuthorHandle(null);
+    setMobileFilterSheetOpen(false);
+    setSection(nextSection);
+    if (!hadOverlay || nextSection !== section) {
+      window.scrollTo(0, 0);
+    }
+  };
+
   const openSearchWith = (q: string) => {
+    setActiveThreadId(null);
+    setActiveAuthorHandle(null);
+    setMobileFilterSheetOpen(false);
     setSearchQuery(q);
     setSection("search");
+    window.scrollTo(0, 0);
   };
 
   return (
-    <div className="min-h-screen xc-bg xc-text">
+    <div className="min-h-[100dvh] xc-bg xc-text">
       <div className="mx-auto max-w-[1260px] flex justify-center">
         {/* Left Navigation Rail */}
         <LeftRail
           activeSection={section}
-          onSelect={setSection}
+          onSelect={handleSelectSection}
           user={user}
           theme={theme}
           onChangeTheme={handleChangeTheme}
@@ -522,7 +537,7 @@ export const App: React.FC = () => {
         />
 
         {/* Center ~600px Classic X Column */}
-        <main className="w-full max-w-[600px] min-h-screen xc-bg">
+        <main className="w-full max-w-[600px] min-h-[100dvh] xc-bg">
           {(section === "home" || section === "bookmarks") && (
             <FeedPage
               feedType={activeFeedType}
@@ -628,22 +643,22 @@ export const App: React.FC = () => {
         />
       </div>
 
-      {/* Mobile Bottom Nav */}
+      {/* Mobile Bottom Nav — z-50 keeps Home/tabs tappable even over Thread & Profile overlays */}
       <MobileNav
         activeSection={section}
-        onSelect={setSection}
+        onSelect={handleSelectSection}
         onOpenFilterSheet={() => setMobileFilterSheetOpen(true)}
       />
 
       {/* Mobile Filter Sheet */}
       {mobileFilterSheetOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-40 bg-black/75 flex items-end"
+          className="lg:hidden fixed inset-0 z-[60] bg-black/75 flex items-end"
           onClick={() => setMobileFilterSheetOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-h-[82vh] overflow-y-auto rounded-t-3xl xc-bg border-t xc-border xc-safe-bottom"
+            className="w-full max-h-[82dvh] overflow-y-auto overscroll-contain xc-ios-scroll rounded-t-3xl xc-bg border-t xc-border xc-safe-bottom"
           >
             <div className="sticky top-0 xc-header px-4 py-3 border-b xc-border flex items-center justify-between">
               <span className="text-sm font-extrabold xc-text">Quick Jev Filters</span>

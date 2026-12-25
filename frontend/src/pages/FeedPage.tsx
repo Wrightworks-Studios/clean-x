@@ -85,7 +85,7 @@ export const FeedPage: React.FC<FeedPageProps> = ({
   });
 
   return (
-    <div className="flex flex-col min-h-screen xc-pb-mobile-nav md:pb-8">
+    <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
       {/* Sticky Translucent X Header */}
       <header className="sticky top-0 z-20 xc-header xc-safe-top">
         <div className="flex items-center justify-between border-b xc-border">

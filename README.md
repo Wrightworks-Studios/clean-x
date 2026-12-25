@@ -1,54 +1,68 @@
 # Clean-X
 
-**Self-hosted multi-user X.com browser & AI filter** ([`Wrightworks-Studios/clean-x`](https://github.com/Wrightworks-Studios/clean-x)) powered by [`twitter-cli`](https://github.com/jackwener/twitter-cli) (strictly read-only) and [TypeSafe Jev](https://docs.typesafe.ai) System One models, packaged as a single SWAG-ready Docker container with full mobile installable PWA support.
-
-## Highlights
-
-- **Authentic X.com Experience (Read-Only):** 3-column responsive layout with **Lights Out** (`#000000`), **Dim** (`#15202B`), and **Light** (`#FFFFFF`) themes, rich media grids + lightbox, nested quote-tweet cards, on-demand threads, author profiles, search, and **Open on X ↗** click-outs (zero write actions to keep accounts safe).
-- **Custom Natural-Language Jev Filtering + Per-Filter Jev Vision:** Create plain-English filter rules (or pick from **8 one-click Starter Presets**: Rage Bait, Doom & Gloom, AI Slop, Superhero/MCU/DC, Posts from India, Spanish/Spanglish, Partisan Politics, Crypto Shilling) filtering by topic, tone, visual media, or author username/origin. Toggle opt-in **Jev Vision** (`TypeSafe-Danger-Zone-Images: true`) per filter to inspect up to 2 lightweight image/video thumbnails on media posts with automatic text-only fallback.
-- **Toggleable Thread Reply Filtering & Safe Infinite Scroll:** Filter thread replies with your active Jev & local rules while keeping the focal post visible, and enable rate-limit-guarded infinite scroll (1 bounded batch per scroll gesture, >=2.5s cooldown, auto-pause on empty filtered batches).
-- **Quick Filter Peek Toggle (`F` shortcut):** Switch instantly between **Clean**, **Peek Filtered** (dimmed inline cards with clean filter reason pills), and **Only Filtered**. Toggling filters On/Off updates your feed instantaneously with zero API calls.
-- **Bounded Live Backfill & Shared Household Cache:** Adding a filter or toggling Vision ON runs a bounded background backfill (at most 50 recent tweets / 25 recent media tweets) with live SSE progress (`/api/events`). Scores are cached by canonical `(tweet_id, rule_hash, model)` globally in SQLite WAL so household members sharing presets never pay twice for the same tweet.
-- **Zero-Cost Local Fast Filters:** Filter promoted posts, X language tags (`es`, `pt`, etc.), muted `@handles`, and muted keywords locally at `$0` before calling Jev.
-- **Customizable AI-Generated Digests (BYO LLM) + Bot API:** Dedicated **Digest** tab with both Jev-ranked AI/Tech/Markets feeds and customizable Markdown briefings powered by your own **OpenAI-compatible** (OpenAI, OpenRouter, Groq, Together, Ollama), **DeepSeek** (`deepseek-flash` / `deepseek-v4-pro`), **Anthropic**, or **Google Gemini** API key (`DIGEST_LLM_*` or encrypted in Settings) with configurable **Reasoning Level** (`default` / `none` / `low` / `medium` / `high` / `max`, plus per-profile overrides) and saved history (`GET /api/digest/latest`, `GET /api/digest/history`, `POST /api/digest/generate`) accessible via personal Bearer tokens.
-- **Multi-User Household Auth:** Supports **OIDC** (Authelia / Authentik / Pocket ID with PKCE `S256`, `state`, `nonce`, and JWKS verification), **Local Accounts** (first-run admin setup + single-use invite links), optional **Trusted ForwardAuth**, and **Personal Bearer API Tokens**.
-- **Mobile Installable PWA:** Full Web App Manifest (`/manifest.webmanifest`), real crisp PNG icons (including maskable & `apple-touch-icon.png`), root-scoped Service Worker (`/sw.js`) that **never** caches `/api/*`, safe-area inset support, and dynamic `theme-color`.
+**A self-hosted, multi-user X.com browser & AI curator** powered by [`twitter-cli`](https://github.com/jackwener/twitter-cli) and [**TypeSafe Jev**](https://docs.typesafe.ai) (fast, calibrated System One filtering), paired with optional BYO-LLM customizable multi-profile AI digests — packaged as a single SWAG-ready Docker container with full iOS & Android PWA support.
 
 ---
 
-## Quick Start with Docker & LinuxServer.io SWAG
+## Why Clean-X?
 
-1. **Copy environment template and fill in your values:**
+Modern X feeds bury high-signal technical and market insights under rage bait, engagement farming, AI slop, promoted posts, and topics you don't want to see. Clean-X gives your household a fast, strictly **read-only** X timeline where plain-English Jev filters clean both your feed and thread replies in real time, and customizable AI briefings summarize what actually mattered while you were away.
+
+## Features
+
+- **Plain-English On/Off Jev Filters + 8 Starter Presets:** Describe what you want filtered in plain English — *rage bait*, *doom & gloom*, *AI slop*, *superheroes/MCU/DC*, *crypto shilling*, *partisan politics*, or *author username/origin* — and toggle rules on/off instantly with zero extra API calls. Includes **8 one-click Starter Presets** plus **$0 local fast filters** for promoted posts, X language tags (`es`, `pt`, etc.), muted `@handles`, and muted keywords.
+- **Per-Filter Jev Vision Toggle:** Opt in to visual inspection (`TypeSafe-Danger-Zone-Images: true`) on any individual filter to evaluate up to 2 lightweight image or video thumbnails per media post, with automatic text-only fallback.
+- **Toggleable Comment/Reply Filtering & Instant Peek Modes (`F` shortcut):** Filter replies inside post threads with your active Jev & local rules while keeping the focal post visible. Cycle instantly between **Clean**, **Peek Filtered** (dimmed cards with crisp reason badges), and **Only Filtered** using the `F` shortcut or header toggle.
+- **Guarded Infinite Scroll & Strict Jev Cost Controls:** Rate-limit-guarded pagination (1 bounded batch per scroll gesture, `>=2.5s` cooldown, auto-pause on empty filtered batches), bounded live backfills (max 50 recent posts / 25 media posts with live SSE progress), and a **shared household SQLite score cache** keyed by `(tweet_id, rule_hash, model)` so members sharing presets never pay twice for the same post.
+- **Multi-Profile AI Digests with Reasoning Level Selector:** Create multiple named Digest profiles (e.g., *Quick Morning Brief*, *AI & Markets*, *Deep Weekly Synthesis*) backed by your own **OpenAI / OpenAI-compatible** (OpenAI, OpenRouter, Groq, Together, Ollama), **native DeepSeek** (`deepseek-flash` / `deepseek-v4-pro`), **Anthropic**, or **Google Gemini** key. Pick a **Reasoning Level** (`Auto`, `Off`, `Low`, `Medium`, `High`, `Max`) at the household, personal, or per-profile level, with saved history and Bot API endpoints (`GET /api/digest`, `GET /api/digest/latest`, `POST /api/digest/generate`).
+- **Multi-User Household Accounts & Encrypted Per-User X Sessions:** Supports **OIDC** (Authelia / Authentik / Pocket ID with PKCE `S256`, `state`, `nonce`, and JWKS verification), **Local Accounts** (first-run admin setup + single-use invite links), optional **Trusted ForwardAuth**, and **Personal Bearer API Tokens**. Each household member links their own X session cookies encrypted with Fernet at rest.
+- **Installable iOS & Android PWA + Authentic X UI:** 3-column responsive layout with **Lights Out** (`#000000`), **Dim** (`#15202B`), and **Light** (`#FFFFFF`) themes, rich media grids + lightbox, nested quote-tweet cards, on-demand threads, author profiles, search, safe-area support for iOS notch/Dynamic Island standalone mode, and **Open on X ↗** click-outs.
+- **Strictly Read-Only by Design:** Zero likes, replies, reposts, DMs, or follows — Clean-X enforces a hard allowlist of read-only `twitter-cli` commands to protect your X account.
+
+---
+
+## Typical Costs
+
+Clean-X is engineered to run for **pennies per month** for a personal or household setup:
+
+- **Timeline & Reply Filtering (TypeSafe Jev):** Jev System One models evaluate all active rules for a tweet in a single bundled call, and the **shared household SQLite cache** ensures every `(tweet_id, rule_hash, model)` is scored once across your entire household. Promoted posts, language exclusions, and muted handles/keywords are filtered locally at `$0` before calling Jev.
+- **Customizable AI Digests (BYO LLM):** With **DeepSeek `deepseek-flash`** (or `gpt-4o-mini` / `gemini-2.5-flash`), generating daily executive briefings from bounded top-ranked posts typically costs fractions of a cent per digest, and past runs are cached in SQLite so reloading never triggers repeat LLM calls.
+
+---
+
+## Quick Start (Docker Compose + SWAG)
+
+1. **Copy the environment template and customize `.env`:**
    ```bash
    cp .env.example .env
    ```
    Key variables to set in `.env`:
-   - `APP_PUBLIC_URL=https://clean-x.yourdomain.com` (**strongly recommended** behind SWAG/Nginx/Caddy so OIDC `redirect_uri` and invite links never rely on request Host headers)
+   - `APP_PUBLIC_URL=https://clean-x.yourdomain.com` (**strongly recommended** behind SWAG/Nginx/Caddy so OIDC `redirect_uri` and invite links never rely on request `Host` headers)
    - `APP_SECRET_KEY=...` (generate with `openssl rand -base64 32`, or leave empty to auto-generate `$DATA_DIR/.secret_key` with `0600` permissions)
    - `TYPESAFE_API_KEY=...` (or configure later inside **Settings → Household Admin**)
    - Optional OIDC settings (`OIDC_ENABLED=true`, `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_ADMIN_GROUP`)
-   - For deployments running strictly behind SWAG on `proxynet`, comment out `ports:` in `docker-compose.yml` (by default it binds only to `127.0.0.1`). Never expose the container port directly to untrusted networks if `TRUSTED_PROXY_AUTH=true`.
+   - For deployments running strictly behind SWAG on `proxynet`, comment out `ports:` in [`docker-compose.yml`](docker-compose.yml) (by default it binds only to `127.0.0.1`). Never expose the container port directly to untrusted networks if `TRUSTED_PROXY_AUTH=true`.
 
-2. **Start the container (attached to SWAG's `proxynet`):**
+2. **Build and start the container:**
    ```bash
    docker compose up -d --build
    ```
 
 3. **Add the SWAG reverse-proxy config:**
-   Copy [`swag/clean-x.subdomain.conf.sample`](swag/clean-x.subdomain.conf.sample) into your SWAG container's `/config/nginx/proxy-confs/clean-x.subdomain.conf`, adjust `server_name clean-x.*;` if using another subdomain, and reload SWAG.
+   Copy [`swag/clean-x.subdomain.conf.sample`](swag/clean-x.subdomain.conf.sample) into your SWAG container's `/config/nginx/proxy-confs/clean-x.subdomain.conf`, adjust `server_name clean-x.*;` if needed, and reload SWAG.
    - `/api/events` disables proxy buffering (`proxy_buffering off`) for live SSE updates.
-   - `/sw.js` sets `Cache-Control: no-cache, no-store, must-revalidate` and `Service-Worker-Allowed: /` for reliable mobile PWA updates.
+   - `/sw.js` sends `Cache-Control: no-cache, no-store, must-revalidate` and `Service-Worker-Allowed: /` for reliable PWA updates.
 
 4. **First-Run Setup:**
    Visit `https://clean-x.yourdomain.com`:
-   - With Local Auth: create the initial household administrator account on the first-run setup screen, then generate single-use invite links for other household members under **Settings → Household Admin**.
-   - With OIDC (Authelia): click **Sign in with Authelia**. The first user (or any member of `OIDC_ADMIN_GROUP`) is automatically provisioned as `admin`.
+   - **Local Auth:** Create the initial household admin account on the first-run setup screen, then generate single-use invite links under **Settings → Household Admin**.
+   - **OIDC (Authelia / Authentik / Pocket ID):** Click **Sign in with Authelia**. The first user (or any member of `OIDC_ADMIN_GROUP`) is automatically provisioned as `admin`.
 
 ---
 
-## Authelia OIDC Client Configuration Example
+## Authelia OIDC Client Example
 
-Drop this client entry into your Authelia `configuration.yml` under `identity_providers.oidc.clients` (generate a PBKDF2 secret digest with `authelia crypto hash generate pbkdf2 --variant sha512 --random --random.length 72`):
+Add this client under `identity_providers.oidc.clients` in your Authelia `configuration.yml`:
 
 ```yaml
 identity_providers:
@@ -95,7 +109,7 @@ OIDC_AUTO_REGISTER=true
 
 ## Connecting Your X.com Account (Per User)
 
-Each household member links their own X account under **Settings → X Account** (cookies are encrypted with Fernet at rest in SQLite and never returned to the browser):
+Each household member connects their own X account under **Settings → X Account** (cookies are encrypted with Fernet at rest in SQLite and never returned to the browser):
 
 - **Option A — Browser DevTools:** Open `https://x.com` → DevTools → **Application → Cookies → `https://x.com`** → paste `auth_token` and `ct0` (or the full `Cookie` header), then click **Test Connection**.
 - **Option B — One-Command Brave Cookie Sync (macOS / Linux):**
@@ -110,27 +124,36 @@ Each household member links their own X account under **Settings → X Account**
 
 ---
 
-## Installing on Mobile (PWA)
-
-Clean-X is a full standalone Progressive Web App:
+## Installing as a Mobile App (iOS & Android PWA)
 
 - **iOS (Safari):** Visit `https://clean-x.yourdomain.com` in Safari → tap **Share** → **Add to Home Screen**.
-- **Android (Chrome / Brave):** Visit `https://clean-x.yourdomain.com` → tap **Install App** (either via the browser banner or **Settings → Tokens & App → Install App**).
+- **Android (Chrome / Brave):** Visit `https://clean-x.yourdomain.com` → tap **Install App** (browser banner or **Settings → Tokens & App → Install App**).
 
 All `/api/*` endpoints (including auth, OIDC callbacks, feeds, and `/api/events` SSE) are strictly network-only and never cached by the service worker.
 
 ---
 
-## Digest Bot API (`GET /api/digest` & AI Briefings)
+## AI Digest Configuration & Bot API
 
-External tools (such as an `x-digest` bot) can pull either the Jev-ranked digest or saved/generated AI briefings using a personal Bearer token:
+Configure a default household LLM via environment variables — or encrypted at rest in **Settings → Household Admin** / **Settings → AI & Jev** — and override the reasoning level per named Digest profile:
+
+```env
+DIGEST_LLM_PROVIDER=deepseek       # openai | deepseek | anthropic | gemini
+DIGEST_LLM_API_KEY=sk-your-key
+DIGEST_LLM_MODEL=deepseek-flash    # fast/cheap default; or deepseek-v4-pro for flagship reasoning
+DIGEST_LLM_REASONING_EFFORT=medium # default | none | low | medium | high | max
+```
+
+Provider-specific variables (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) are inherited **only** when `DIGEST_LLM_PROVIDER` is explicitly set to that provider. Custom LLM base URLs must use public `https://` endpoints by default; to use a self-hosted LAN/local model (such as Ollama or LM Studio), set `ALLOW_PRIVATE_LLM_BASE_URLS=true` as the administrator.
+
+External bots and scripts can query Jev-ranked digests and saved/generated AI briefings using a personal Bearer token:
 
 ```bash
 # Jev-ranked high-signal digest
 curl -sS "https://clean-x.yourdomain.com/api/digest?hours=24&min_signal=1.5&topics=ai,tech,markets" \
   -H "Authorization: Bearer cx_your_token_here" | jq '.stats, .themes'
 
-# Latest cached AI-generated Markdown briefing (optional ?profile_id= for a named Digest profile; zero LLM calls)
+# Latest cached AI briefing (optional ?profile_id=; zero LLM calls)
 curl -sS "https://clean-x.yourdomain.com/api/digest/latest" \
   -H "Authorization: Bearer cx_your_token_here" | jq -r '.digest.markdown'
 
@@ -138,23 +161,21 @@ curl -sS "https://clean-x.yourdomain.com/api/digest/latest" \
 curl -sS "https://clean-x.yourdomain.com/api/digest/profiles" \
   -H "Authorization: Bearer cx_your_token_here" | jq '.profiles[].name'
 
-# Trigger a fresh AI briefing for a specific profile (or default profile if omitted)
+# Generate a fresh AI briefing (optional profile_id & reasoning_effort overrides)
 curl -sS -X POST "https://clean-x.yourdomain.com/api/digest/generate" \
   -H "Authorization: Bearer cx_your_token_here" \
   -H "Content-Type: application/json" \
   -d '{}' | jq -r '.digest.markdown'
 ```
 
-To configure a default household LLM via environment variables, set `DIGEST_LLM_PROVIDER` (`openai`, `deepseek`, `anthropic`, or `gemini`) along with `DIGEST_LLM_API_KEY` (and optional `DIGEST_LLM_MODEL`, `DIGEST_LLM_BASE_URL`, and `DIGEST_LLM_REASONING_EFFORT` set to `default`, `none`, `low`, `medium`, `high`, or `max`). For example, to use DeepSeek natively:
+---
 
-```env
-DIGEST_LLM_PROVIDER=deepseek
-DIGEST_LLM_API_KEY=sk-your-deepseek-key
-DIGEST_LLM_MODEL=deepseek-flash    # fast/cheap default; or deepseek-v4-pro for flagship reasoning
-DIGEST_LLM_REASONING_EFFORT=medium # default | none | low | medium | high | max
-```
+## Security Highlights
 
-Provider-specific variables (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) are inherited **only** when `DIGEST_LLM_PROVIDER` is explicitly set to that provider. Custom LLM base URLs must use public `https://` endpoints by default; to use a self-hosted local/LAN model (such as Ollama or LM Studio), set `ALLOW_PRIVATE_LLM_BASE_URLS=true` as the administrator. You can also configure household or per-user LLM keys and reasoning levels encrypted at rest in **Settings → Household Admin** or **Settings → AI & Jev**, and override the reasoning level per named Digest profile.
+- **Encrypted Secrets at Rest:** Per-user X cookies, TypeSafe Jev keys, and BYO LLM keys are encrypted with Fernet in SQLite (auto-generated `.secret_key` uses atomic `0600` permissions) and are never echoed back by APIs.
+- **Household Key Isolation & SSRF Protection:** Non-admin users inheriting a household LLM key can never redirect it to a custom host or provider; outbound LLM base URLs and Jev Vision media downloads enforce strict HTTPS, public-IP DNS checks, and no open redirects.
+- **Read-Only Subprocess Sandboxing:** `twitter-cli` runs strictly allowlisted read-only subcommands with `--` flag separation, validated cursors, and a stripped subprocess environment allowlist (zero backend secrets leaked).
+- **Hardened Auth & Headers:** OIDC PKCE (`S256`), JWKS signature verification, `email_verified` linking checks, login CSRF state cookies, Argon2id local passwords, session revocation on password change, auth rate limiting, strict CSP (`default-src 'self'`, `frame-ancestors 'none'`), and `/api/docs` disabled by default.
 
 ---
 
@@ -169,7 +190,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ALLOW_LOCAL_BROWSER_COOKIES=true .venv/bin/uvicorn app.main:create_app --factory --reload --port 8080
 ```
 
-### Frontend (React + TypeScript + Vite + Tailwind)
+### Frontend (React + TypeScript + Vite + Tailwind + Vitest)
 ```bash
 cd frontend
 npm install
@@ -186,7 +207,7 @@ npm run dev
 Clean-X wraps [`twitter-cli`](https://github.com/jackwener/twitter-cli) to access X.com timelines, bookmarks, search results, profiles, and threads using **unofficial cookie-based session authentication** (`auth_token` / `ct0`).
 
 - **Use at your own risk:** Automated or third-party cookie-based access to X.com may violate X's Terms of Service and can trigger rate limits, temporary challenges, or account restrictions/locks. Clean-X enforces strictly **read-only** commands and configurable refresh/pagination guardrails to minimize risk, but makes no warranty against account or API disruption.
-- **No affiliation:** Clean-X is an independent open-source project by Wrightworks Studios and is **not affiliated with, endorsed by, or sponsored by X Corp. or TypeSafe**. All trademarks belong to their respective owners.
+- **No affiliation:** Clean-X is an independent open-source project by Wrightworks Studios and is **not affiliated with, endorsed by, or sponsored by X Corp., TypeSafe, or DeepSeek**. All trademarks belong to their respective owners.
 
 ## License
 

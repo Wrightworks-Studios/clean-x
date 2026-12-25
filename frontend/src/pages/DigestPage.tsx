@@ -357,8 +357,9 @@ export const DigestPage: React.FC<DigestPageProps> = ({
     activeTopic === "all" ? ["ai", "tech", "markets"] : [activeTopic];
 
   return (
-    <div className="flex flex-col min-h-screen xc-pb-mobile-nav md:pb-8">
-      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border px-4 py-3.5">
+    <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
+      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border">
+        <div className="px-4 py-3.5">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h1 className="text-lg font-extrabold xc-text flex items-center gap-2">
@@ -721,6 +722,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
               <span className="hidden sm:inline">{scoring ? "Scoring…" : "Score"}</span>
             </button>
           </div>
+        </div>
         </div>
       </header>
 

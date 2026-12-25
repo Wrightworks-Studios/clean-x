@@ -1,5 +1,5 @@
 /* Clean-X Service Worker — app-shell static caching, NEVER caches /api/* */
-const CACHE_NAME = "clean-x-shell-v1";
+const CACHE_NAME = "clean-x-shell-v2";
 const APP_SHELL_URLS = [
   "/",
   "/manifest.webmanifest",

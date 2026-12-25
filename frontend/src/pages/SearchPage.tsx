@@ -65,7 +65,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   );
 
   return (
-    <div className="flex flex-col min-h-screen xc-pb-mobile-nav md:pb-8">
+    <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
       <header className="sticky top-0 z-20 xc-header xc-safe-top">
         <form
           onSubmit={(e) => {

@@ -65,6 +65,19 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
     setReplyPeekMode(defaultPeekMode);
   }, [tweetId, defaultPeekMode]);
 
+  // Reset scroll to top whenever opening/switching posts and allow Escape to close
+  useEffect(() => {
+    if (!tweetId) return;
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tweetId, onClose]);
+
   useEffect(() => {
     if (!tweetId) return;
     let cancelled = false;
@@ -244,66 +257,73 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
 
   return (
     <div
-      ref={scrollContainerRef}
-      className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-y-auto"
+      className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-hidden"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[620px] min-h-screen xc-bg border-x xc-border flex flex-col"
+        className="w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden"
       >
-        <header className="sticky top-0 z-10 xc-header border-b xc-border px-4 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-full xc-hover xc-text cursor-pointer"
-              aria-label="Close thread"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <h2 className="text-base font-extrabold xc-text truncate">Post & Replies</h2>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={togglingComments}
-              onClick={handleToggleCommentsClick}
-              aria-pressed={filterComments}
-              title="Toggle Jev & local filtering for replies in threads"
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
-                filterComments
-                  ? "bg-[#1d9bf0]/15 border-[#1d9bf0]/40 text-[#1d9bf0]"
-                  : "xc-elevated xc-border xc-muted hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {filterComments ? <Shield className="w-3 h-3" /> : <ShieldOff className="w-3 h-3" />}
-              <span>Filter replies: {filterComments ? "On" : "Off"}</span>
-            </button>
-
-            {root && (
-              <a
-                href={tweetUrl(root.author.screenName, root.id)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-bold text-[#1d9bf0] flex items-center gap-1 hover:underline"
+        {/* Pinned non-scrolling header: stays below Dynamic Island / notch and never scrolls off-screen on iOS PWA */}
+        <header className="shrink-0 z-30 xc-header xc-safe-top border-b xc-border">
+          <div className="px-3 py-2 flex items-center justify-between gap-2 min-h-[52px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] min-w-[44px] px-2.5 -ml-1 rounded-full xc-hover xc-text inline-flex items-center gap-2 cursor-pointer shrink-0"
+                aria-label="Back to timeline"
               >
-                <span className="hidden sm:inline">Open on X</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
+                <ArrowLeft className="w-5 h-5 shrink-0" />
+                <span className="text-base font-extrabold">Post</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={togglingComments}
+                onClick={handleToggleCommentsClick}
+                aria-pressed={filterComments}
+                title="Toggle Jev & local filtering for replies in threads"
+                className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                  filterComments
+                    ? "bg-[#1d9bf0]/15 border-[#1d9bf0]/40 text-[#1d9bf0]"
+                    : "xc-elevated xc-border xc-muted hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {filterComments ? <Shield className="w-3 h-3" /> : <ShieldOff className="w-3 h-3" />}
+                <span>Filter replies: {filterComments ? "On" : "Off"}</span>
+              </button>
+
+              {root && (
+                <a
+                  href={tweetUrl(root.author.screenName, root.id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] min-w-[36px] px-1.5 text-xs font-bold text-[#1d9bf0] inline-flex items-center justify-center gap-1 hover:underline"
+                  aria-label="Open post on X"
+                >
+                  <span className="hidden sm:inline">Open on X</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           </div>
         </header>
 
-        {loading ? (
-          <div className="py-16 text-center xc-muted text-sm">Loading conversation…</div>
-        ) : error ? (
-          <div className="m-4 p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
-            {error}
-          </div>
-        ) : (
-          <div>
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav md:pb-8"
+        >
+          {loading ? (
+            <div className="py-16 text-center xc-muted text-sm">Loading conversation…</div>
+          ) : error ? (
+            <div className="m-4 p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+              {error}
+            </div>
+          ) : (
+            <div>
             {/* Focal Post — Always Visible */}
             {threadEval.focal && (
               <div className="border-b-4 xc-border">
@@ -480,8 +500,9 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
                 )}
               </div>
             )}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

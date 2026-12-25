@@ -22,7 +22,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   ];
 
   return (
-    <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 xc-header border-t xc-border xc-safe-bottom flex items-center justify-around pt-2 pb-2 px-1">
+    <nav
+      aria-label="Mobile navigation"
+      className="md:hidden fixed bottom-0 inset-x-0 z-50 xc-header border-t xc-border xc-safe-bottom-nav flex items-center justify-around pt-1.5 px-1"
+    >
       {items.map((item) => {
         const active = activeSection === item.id;
         return (
@@ -30,7 +33,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
             key={item.id}
             type="button"
             onClick={() => onSelect(item.id)}
-            className={`flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-lg cursor-pointer ${
+            className={`min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-lg cursor-pointer ${
               active ? "text-[#1d9bf0]" : "xc-muted"
             }`}
           >
@@ -42,7 +45,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
       <button
         type="button"
         onClick={onOpenFilterSheet}
-        className="flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-lg xc-muted cursor-pointer"
+        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-lg xc-muted cursor-pointer"
       >
         <SlidersHorizontal className="w-5 h-5" />
         <span className="text-[10px] font-medium">Filters</span>

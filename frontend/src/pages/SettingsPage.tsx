@@ -517,7 +517,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const origin = typeof window !== "undefined" ? window.location.origin : "https://clean-x.yourdomain.com";
 
   return (
-    <div className="flex flex-col min-h-screen xc-pb-mobile-nav md:pb-8">
+    <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
       <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border">
         <div className="px-4 py-3.5">
           <h1 className="text-lg font-extrabold xc-text">Settings</h1>

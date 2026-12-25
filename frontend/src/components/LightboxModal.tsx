@@ -28,13 +28,13 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <button
         type="button"
         onClick={onClose}
-        className="absolute top-4 left-4 w-10 h-10 rounded-full bg-black/70 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer"
+        className="absolute top-[calc(1rem+var(--xc-safe-top))] left-4 min-w-[44px] min-h-[44px] rounded-full bg-black/75 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer"
         aria-label="Close image preview"
       >
         <X className="w-5 h-5" />

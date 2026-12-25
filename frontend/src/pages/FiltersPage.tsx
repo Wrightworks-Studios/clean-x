@@ -190,35 +190,37 @@ export const FiltersPage: React.FC<FiltersPageProps> = ({
   };
 
   return (
-    <div className="flex flex-col min-h-screen xc-pb-mobile-nav md:pb-8">
-      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border px-4 py-3.5 flex items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-extrabold xc-text flex items-center gap-2">
-            <Filter className="w-5 h-5 text-[#1d9bf0]" />
-            Custom Filters
-          </h1>
-          <p className="text-xs xc-muted mt-0.5">
-            Simple On/Off rules powered by $0 local fast filters and TypeSafe Jev
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenPresets}
-            className="px-3 py-1.5 rounded-full bg-[#1d9bf0] text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Presets</span>
-          </button>
-          <button
-            type="button"
-            disabled={rescoring}
-            onClick={handleRescore}
-            className="px-3 py-1.5 rounded-full border xc-border xc-hover text-xs font-bold xc-text flex items-center gap-1 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${rescoring ? "animate-spin" : ""}`} />
-            <span>Rescore</span>
-          </button>
+    <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
+      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border">
+        <div className="px-4 py-3.5 flex items-center justify-between gap-2">
+          <div>
+            <h1 className="text-lg font-extrabold xc-text flex items-center gap-2">
+              <Filter className="w-5 h-5 text-[#1d9bf0]" />
+              Custom Filters
+            </h1>
+            <p className="text-xs xc-muted mt-0.5">
+              Simple On/Off rules powered by $0 local fast filters and TypeSafe Jev
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenPresets}
+              className="px-3 py-1.5 rounded-full bg-[#1d9bf0] text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Presets</span>
+            </button>
+            <button
+              type="button"
+              disabled={rescoring}
+              onClick={handleRescore}
+              className="px-3 py-1.5 rounded-full border xc-border xc-hover text-xs font-bold xc-text flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${rescoring ? "animate-spin" : ""}`} />
+              <span>Rescore</span>
+            </button>
+          </div>
         </div>
       </header>
 

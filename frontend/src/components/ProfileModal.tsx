@@ -37,6 +37,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
+  // Reset scroll to top whenever opening/switching profiles and allow Escape to close
+  useEffect(() => {
+    if (!handle) return;
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handle, onClose]);
+
   useEffect(() => {
     if (!handle) return;
     let cancelled = false;
@@ -94,52 +107,58 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   return (
     <div
-      ref={scrollContainerRef}
-      className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-y-auto"
+      className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-hidden"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[620px] min-h-screen xc-bg border-x xc-border flex flex-col"
+        className="w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden"
       >
-        <header className="sticky top-0 z-10 xc-header border-b xc-border px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-full xc-hover xc-text cursor-pointer"
-              aria-label="Close profile"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <div>
-              <h2 className="text-base font-extrabold xc-text leading-tight">
-                {profile?.name || `@${handle}`}
-              </h2>
-              {profile && (
-                <span className="text-xs xc-muted">{formatCompactNumber(profile.tweets)} posts</span>
-              )}
+        {/* Pinned non-scrolling header: stays below Dynamic Island / notch and never scrolls off-screen on iOS PWA */}
+        <header className="shrink-0 z-30 xc-header xc-safe-top border-b xc-border">
+          <div className="px-3 py-2 flex items-center justify-between gap-2 min-h-[52px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] min-w-[44px] px-2 -ml-1 rounded-full xc-hover xc-text inline-flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Back from profile"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-base font-extrabold xc-text leading-tight truncate">
+                  {profile?.name || `@${handle}`}
+                </h2>
+                {profile && (
+                  <span className="text-xs xc-muted">{formatCompactNumber(profile.tweets)} posts</span>
+                )}
+              </div>
             </div>
+            <a
+              href={`https://x.com/${handle.replace(/^@/, "")}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-1.5 text-xs font-bold text-[#1d9bf0] inline-flex items-center gap-1 hover:underline shrink-0"
+            >
+              <span className="hidden sm:inline">Open on X</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </div>
-          <a
-            href={`https://x.com/${handle.replace(/^@/, "")}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs font-bold text-[#1d9bf0] flex items-center gap-1 hover:underline"
-          >
-            <span>Open on X</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
         </header>
 
-        {loading ? (
-          <div className="py-16 text-center xc-muted text-sm">Loading @{handle}…</div>
-        ) : error ? (
-          <div className="m-4 p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
-            {error}
-          </div>
-        ) : (
-          <>
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav md:pb-8"
+        >
+          {loading ? (
+            <div className="py-16 text-center xc-muted text-sm">Loading @{handle}…</div>
+          ) : error ? (
+            <div className="m-4 p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+              {error}
+            </div>
+          ) : (
+            <>
             {profile && (
               <div className="p-5 border-b xc-border">
                 <div className="flex items-center gap-3.5">
@@ -238,8 +257,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 )}
               </div>
             )}
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
