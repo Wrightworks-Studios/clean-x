@@ -4,7 +4,9 @@ import { api, ApiError } from "../api";
 import type { CuratedTweet, FilterRule, TranslationMap, UserProfileData } from "../types";
 import { useAutoTranslate } from "../hooks/useAutoTranslate";
 import { useHeadroom } from "../hooks/useHeadroom";
+import { useSwipeBack } from "../hooks/useSwipeBack";
 import { evaluateTweet, type LocalFilterPrefs } from "../utils/filterEngine";
+import { decodeHtmlEntities } from "../utils/htmlEntities";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { formatCompactNumber } from "../utils/format";
 import { profileClientCache } from "../utils/feedState";
@@ -63,6 +65,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     scrollRef: scrollContainerRef,
     headerRef,
     enabled: Boolean(handle),
+    resetKey: handle ?? "",
+  });
+  const swipeBack = useSwipeBack({
+    enabled: Boolean(handle),
+    onClose,
     resetKey: handle ?? "",
   });
 
@@ -190,14 +197,23 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   if (!handle) return null;
 
+  const decodedProfileName = profile ? decodeHtmlEntities(profile.name) : "";
+  const decodedProfileBio = profile?.bio ? decodeHtmlEntities(profile.bio) : "";
+  const decodedProfileLocation = profile?.location ? decodeHtmlEntities(profile.location) : "";
+
   return (
     <div
       className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-hidden"
+      style={swipeBack.backdropStyle}
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden"
+        style={swipeBack.sheetStyle}
+        data-swipe-sheet="profile"
+        data-swiping={swipeBack.isSwiping ? "true" : "false"}
+        {...swipeBack.touchHandlers}
+        className="relative w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden xc-swipe-sheet touch-pan-y"
       >
         <StandaloneStatusBarScrim visible={headroom.hidden} contained />
         <div
@@ -224,7 +240,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </button>
                 <div className="min-w-0">
                   <h2 className="text-base font-extrabold xc-text leading-tight truncate">
-                    {profile?.name || `@${handle}`}
+                    {decodedProfileName || `@${handle}`}
                   </h2>
                   {profile && (
                     <span className="text-xs xc-muted">{formatCompactNumber(profile.tweets)} posts</span>
@@ -274,28 +290,28 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     {profile.profileImageUrl ? (
                       <img
                         src={profile.profileImageUrl}
-                        alt={profile.name}
+                        alt={decodedProfileName}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      profile.name.slice(0, 1).toUpperCase()
+                      (decodedProfileName || profile.screenName || "?").slice(0, 1).toUpperCase()
                     )}
                   </div>
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <h3 className="text-lg font-extrabold xc-text">{profile.name}</h3>
+                      <h3 className="text-lg font-extrabold xc-text">{decodedProfileName}</h3>
                       {profile.verified && <BadgeCheck className="w-4 h-4 text-[#1d9bf0]" />}
                     </div>
                     <div className="text-sm xc-muted">@{profile.screenName}</div>
                   </div>
                 </div>
-                {profile.bio && <p className="mt-3 text-sm xc-text whitespace-pre-wrap">{profile.bio}</p>}
+                {decodedProfileBio && <p className="mt-3 text-sm xc-text whitespace-pre-wrap">{decodedProfileBio}</p>}
                 <div className="mt-3 flex flex-wrap items-center gap-4 text-xs xc-muted">
-                  {profile.location && (
+                  {decodedProfileLocation && (
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5" />
-                      {profile.location}
+                      {decodedProfileLocation}
                     </span>
                   )}
                   <span>

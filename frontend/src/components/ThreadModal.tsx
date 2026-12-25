@@ -23,6 +23,7 @@ import type {
 } from "../types";
 import { useAutoTranslate } from "../hooks/useAutoTranslate";
 import { useHeadroom } from "../hooks/useHeadroom";
+import { useSwipeBack } from "../hooks/useSwipeBack";
 import { evaluateThread, evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { tweetUrl } from "../utils/format";
@@ -41,6 +42,7 @@ interface ThreadModalProps {
   threadScoreEvent: ThreadScoreEvent | null;
   onToggleFilterComments: (enabled: boolean) => Promise<void>;
   onClose: () => void;
+  onOpenThread?: (tweetId: string) => void;
   onOpenAuthor: (handle: string) => void;
   onOpenSearch: (q: string) => void;
   onOpenImage: (images: string[], idx: number) => void;
@@ -64,6 +66,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
   threadScoreEvent,
   onToggleFilterComments,
   onClose,
+  onOpenThread,
   onOpenAuthor,
   onOpenSearch,
   onOpenImage,
@@ -95,6 +98,11 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
     scrollRef: scrollContainerRef,
     headerRef,
     enabled: Boolean(tweetId),
+    resetKey: tweetId ?? "",
+  });
+  const swipeBack = useSwipeBack({
+    enabled: Boolean(tweetId),
+    onClose,
     resetKey: tweetId ?? "",
   });
 
@@ -362,11 +370,16 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-hidden"
+      style={swipeBack.backdropStyle}
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden"
+        style={swipeBack.sheetStyle}
+        data-swipe-sheet="thread"
+        data-swiping={swipeBack.isSwiping ? "true" : "false"}
+        {...swipeBack.touchHandlers}
+        className="relative w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden xc-swipe-sheet touch-pan-y"
       >
         <StandaloneStatusBarScrim visible={headroom.hidden} contained />
         <div
@@ -456,7 +469,11 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
                 <TweetCard
                   item={threadEval.focal}
                   isFocalPost
-                  onOpenThread={() => {}}
+                  onOpenThread={(id) => {
+                    if (id && id !== threadEval.focal?.tweet.id && id !== tweetId) {
+                      onOpenThread?.(id);
+                    }
+                  }}
                   onOpenAuthor={(h) => {
                     onClose();
                     onOpenAuthor(h);
@@ -578,7 +595,11 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
                 <TweetCard
                   key={item.tweet.id}
                   item={item}
-                  onOpenThread={() => {}}
+                  onOpenThread={(id) => {
+                    if (id && id !== item.tweet.id && id !== tweetId) {
+                      onOpenThread?.(id);
+                    }
+                  }}
                   onOpenAuthor={(h) => {
                     onClose();
                     onOpenAuthor(h);

@@ -842,6 +842,79 @@ def _extract_opt_value(args: list[str], flags: tuple[str, ...]) -> str | None:
     return None
 
 
+def _serialize_media_obj(media: Any) -> dict[str, Any]:
+    """Serialize a twitter_cli.models.TweetMedia dataclass (or dict) without losing metadata."""
+    if isinstance(media, dict):
+        return dict(media)
+    item: dict[str, Any] = {
+        "type": str(getattr(media, "type", "") or "photo"),
+        "url": str(getattr(media, "url", "") or ""),
+        "width": getattr(media, "width", None),
+        "height": getattr(media, "height", None),
+        "adultContent": bool(getattr(media, "adult_content", False)),
+        "graphicViolence": bool(getattr(media, "graphic_violence", False)),
+        "otherWarning": bool(getattr(media, "other_warning", False)),
+    }
+    poster_url = getattr(media, "poster_url", None)
+    if poster_url is not None:
+        item["posterUrl"] = poster_url
+    alt_text = getattr(media, "alt_text", None)
+    if alt_text is not None:
+        item["altText"] = alt_text
+    duration_ms = getattr(media, "duration_ms", None)
+    if duration_ms is not None:
+        item["durationMs"] = duration_ms
+    return item
+
+
+def serialize_tweet_for_cleanx(tweet: Any) -> dict[str, Any]:
+    """Serialize a twitter_cli Tweet dataclass, preserving full quotedTweet media/urls/lang/author metadata.
+
+    twitter_cli.serialization.tweet_to_dict strips quoted_tweet.media, urls, lang, created_at,
+    and author profileImageUrl/verified even though twitter_cli.parser already parses them onto
+    tweet.quoted_tweet. Enriching from the dataclass here preserves them cleanly across upgrades.
+    """
+    from twitter_cli.serialization import tweet_to_dict
+    from twitter_cli.timeutil import format_iso8601
+
+    data = tweet_to_dict(tweet)
+    qt = getattr(tweet, "quoted_tweet", None)
+    if qt is not None:
+        q_author = getattr(qt, "author", None)
+        q_media = [_serialize_media_obj(m) for m in (getattr(qt, "media", None) or [])]
+        q_urls = [str(u) for u in (getattr(qt, "urls", None) or []) if u]
+        q_created_at = str(getattr(qt, "created_at", "") or "")
+        q_created_iso = format_iso8601(q_created_at) if q_created_at else ""
+        q_dict: dict[str, Any] = {
+            "id": str(getattr(qt, "id", "") or ""),
+            "text": str(getattr(qt, "text", "") or ""),
+            "author": {
+                "id": str(getattr(q_author, "id", "") or "") if q_author is not None else "",
+                "screenName": str(getattr(q_author, "screen_name", "") or "") if q_author is not None else "",
+                "name": str(getattr(q_author, "name", "") or "") if q_author is not None else "",
+                "profileImageUrl": str(getattr(q_author, "profile_image_url", "") or "") if q_author is not None else "",
+                "verified": bool(getattr(q_author, "verified", False)) if q_author is not None else False,
+            },
+            "possiblySensitive": bool(getattr(qt, "possibly_sensitive", False)),
+            "media": q_media,
+            "urls": q_urls,
+            "lang": str(getattr(qt, "lang", "") or ""),
+        }
+        if q_created_at:
+            q_dict["createdAt"] = q_created_at
+        if q_created_iso:
+            q_dict["createdAtISO"] = q_created_iso
+        q_article_title = getattr(qt, "article_title", None)
+        if q_article_title is not None:
+            q_dict["articleTitle"] = q_article_title
+        data["quotedTweet"] = q_dict
+    return data
+
+
+def serialize_tweets_for_cleanx(tweets: Any) -> list[dict[str, Any]]:
+    return [serialize_tweet_for_cleanx(t) for t in tweets]
+
+
 def _dispatch_readonly_args(
     client: Any,
     args: list[str],
@@ -850,7 +923,7 @@ def _dispatch_readonly_args(
 ) -> dict[str, Any]:
     """Dispatch validated allowlisted read-only CLI args directly onto an isolated client."""
     from twitter_cli.search import build_search_query
-    from twitter_cli.serialization import tweets_to_data, user_profile_to_dict
+    from twitter_cli.serialization import user_profile_to_dict
 
     subcmd = args[0]
     rest = args[1:]
@@ -890,7 +963,7 @@ def _dispatch_readonly_args(
                 return_cursor=True,
             )
         return {
-            "data": tweets_to_data(tweets),
+            "data": serialize_tweets_for_cleanx(tweets),
             "pagination": {"nextCursor": next_cursor} if next_cursor else {},
         }
 
@@ -900,7 +973,7 @@ def _dispatch_readonly_args(
         cursor = _extract_opt_value(rest, ("--cursor",))
         tweets, next_cursor = client.fetch_bookmarks(count, cursor=cursor, return_cursor=True)
         return {
-            "data": tweets_to_data(tweets),
+            "data": serialize_tweets_for_cleanx(tweets),
             "pagination": {"nextCursor": next_cursor} if next_cursor else {},
         }
 
@@ -916,7 +989,7 @@ def _dispatch_readonly_args(
             return_cursor=True,
         )
         return {
-            "data": tweets_to_data(tweets),
+            "data": serialize_tweets_for_cleanx(tweets),
             "pagination": {"nextCursor": next_cursor} if next_cursor else {},
         }
 
@@ -940,7 +1013,7 @@ def _dispatch_readonly_args(
             tweets = client.fetch_user_tweets(target_uid, count)
             next_cursor = None
         return {
-            "data": tweets_to_data(tweets),
+            "data": serialize_tweets_for_cleanx(tweets),
             "pagination": {"nextCursor": next_cursor} if next_cursor else {},
         }
 
@@ -958,6 +1031,6 @@ def _dispatch_readonly_args(
             raw_query = rest[-1] if rest else ""
         composed = build_search_query(raw_query, lang=lang)
         tweets = client.fetch_search(composed, count, product)
-        return {"data": tweets_to_data(tweets), "pagination": {}}
+        return {"data": serialize_tweets_for_cleanx(tweets), "pagination": {}}
 
     raise PermissionError(f"Unsupported command '{subcmd}'; Clean-X is strictly read-only.")

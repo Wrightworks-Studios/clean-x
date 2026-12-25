@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import re
@@ -439,7 +440,7 @@ def evaluate_local_filters(tweet: dict[str, Any], user: dict[str, Any]) -> list[
 
     muted_keywords = [x.strip().lower() for x in _json_list(user.get("muted_keywords_json")) if x.strip()]
     if muted_keywords:
-        combined_text = (
+        combined_text = html.unescape(
             str(tweet.get("text") or "")
             + "\n"
             + str((tweet.get("quotedTweet") or {}).get("text") or "")

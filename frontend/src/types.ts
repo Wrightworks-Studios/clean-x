@@ -131,6 +131,7 @@ export interface QuotedTweet {
   id: string;
   text: string;
   author: {
+    id?: string;
     name: string;
     screenName: string;
     profileImageUrl?: string;
@@ -138,6 +139,11 @@ export interface QuotedTweet {
   };
   possiblySensitive?: boolean;
   media?: TweetMedia[];
+  urls?: string[];
+  lang?: string;
+  createdAt?: string;
+  createdAtISO?: string;
+  articleTitle?: string | null;
 }
 
 export interface TweetScoreBundle {

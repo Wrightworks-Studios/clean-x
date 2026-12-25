@@ -94,6 +94,8 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
     expect(html).toContain("min-h-[44px] min-w-[44px]");
     expect(html).toContain(">Post</span>");
     expect(html).toContain("flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav");
+    expect(html).toContain("xc-swipe-sheet touch-pan-y");
+    expect(html).toContain('data-swipe-sheet="thread"');
   });
 
   it("renders ProfileModal with a sticky headroom safe-area top bar, 44px Back button, standalone scrim, and isolated scroll body", () => {
@@ -120,6 +122,8 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
     expect(html).toContain('aria-label="Back from profile"');
     expect(html).toContain("min-h-[44px] min-w-[44px]");
     expect(html).toContain("flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav");
+    expect(html).toContain("xc-swipe-sheet touch-pan-y");
+    expect(html).toContain('data-swipe-sheet="profile"');
   });
 
   it("keeps MobileNav above Thread/Profile overlays with bottom safe-area inset and 44px touch targets", () => {
@@ -220,7 +224,8 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
     expect(indexCss).toMatch(/\.xc-status-bar-scrim\s*\{[\s\S]*height:\s*var\(--xc-safe-top\);/);
     expect(indexCss).toMatch(/@media\s*\(min-width:\s*768px\)\s*\{[\s\S]*\.xc-headroom-hidden\s*\{[\s\S]*transform:\s*translateY\(0\);/);
     expect(indexCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.xc-headroom[\s\S]*transition:\s*none;/);
-    expect(swJs).toContain('const CACHE_NAME = "clean-x-shell-v7";');
+    expect(indexCss).toMatch(/\.xc-swipe-sheet\s*\{[\s\S]*touch-action:\s*pan-y;/);
+    expect(swJs).toContain('const CACHE_NAME = "clean-x-shell-v8";');
   });
 
   it("applies xc-safe-top without overriding padding utilities across all page headers and top overlays", () => {

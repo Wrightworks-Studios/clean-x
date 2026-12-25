@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -67,13 +68,21 @@ def make_sample_tweet(
     likes: int = 120,
     retweets: int = 15,
     bookmarks: int = 20,
-    created_iso: str = "2026-12-24T18:00:00Z",
+    created_iso: str | None = None,
     media: list[dict[str, Any]] | None = None,
     urls: list[str] | None = None,
     quoted_tweet: dict[str, Any] | None = None,
     is_retweet: bool = False,
     retweeted_by: str | None = None,
 ) -> dict[str, Any]:
+    effective_iso = (
+        created_iso
+        if created_iso is not None
+        else (datetime.now(timezone.utc) - timedelta(hours=1))
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
     return {
         "id": tweet_id,
         "text": text,
@@ -95,7 +104,7 @@ def make_sample_tweet(
             "bookmarks": bookmarks,
         },
         "createdAt": "Thu Dec 24 18:00:00 +0000 2026",
-        "createdAtISO": created_iso,
+        "createdAtISO": effective_iso,
         "media": media or [],
         "urls": urls or [],
         "isRetweet": is_retweet,

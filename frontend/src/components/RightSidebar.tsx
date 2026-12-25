@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { DigestResponse, FilterRule } from "../types";
 import { COMMON_LANGUAGES } from "../utils/format";
+import { decodeHtmlEntities } from "../utils/htmlEntities";
 
 interface RightSidebarProps {
   filters: FilterRule[];
@@ -429,7 +430,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                     @{item.author.screenName} · {(item.digest_signal ?? item.scores?.signal ?? 0).toFixed(1)}/3
                   </span>
                 </div>
-                <p className="mt-1 text-xs xc-text line-clamp-2 leading-snug">{item.text}</p>
+                <p className="mt-1 text-xs xc-text line-clamp-2 leading-snug">
+                  {decodeHtmlEntities(item.text)}
+                </p>
               </button>
             ))}
           </div>

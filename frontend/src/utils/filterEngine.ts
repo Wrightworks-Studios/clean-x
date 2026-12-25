@@ -5,6 +5,7 @@ import type {
   FilterRule,
   PeekMode,
 } from "../types";
+import { decodeHtmlEntities } from "./htmlEntities";
 
 export const DEFAULT_FILTER_THRESHOLD = 0.65;
 
@@ -81,7 +82,9 @@ export function evaluateTweet(
 
   const mutedKeywords = localPrefs.mutedKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
   if (mutedKeywords.length > 0) {
-    const haystack = `${tweet.text || ""}\n${tweet.quotedTweet?.text || ""}`.toLowerCase();
+    const haystack = decodeHtmlEntities(
+      `${tweet.text || ""}\n${tweet.quotedTweet?.text || ""}`
+    ).toLowerCase();
     const matchedKw = mutedKeywords.find((kw) => haystack.includes(kw));
     if (matchedKw) {
       reasons.push({

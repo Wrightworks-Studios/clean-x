@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from typing import Any
@@ -90,8 +91,8 @@ def strip_non_translatable_tokens(text: str) -> str:
 
 
 def prepare_text_for_translation(raw_text: str) -> str:
-    """Normalize outer whitespace and cap long posts at MAX_TRANSLATE_TWEET_CHARS."""
-    text = str(raw_text or "").strip()
+    """Decode HTML entities, normalize outer whitespace, and cap long posts at MAX_TRANSLATE_TWEET_CHARS."""
+    text = html.unescape(str(raw_text or "")).strip()
     if len(text) > MAX_TRANSLATE_TWEET_CHARS:
         return text[: MAX_TRANSLATE_TWEET_CHARS - 1].rstrip() + "…"
     return text
@@ -114,7 +115,7 @@ def is_tweet_eligible_for_translation(
     if not force_single and raw_lang in NON_TEXT_LANGS:
         return False
 
-    meaningful = strip_non_translatable_tokens(str(tweet.get("text") or ""))
+    meaningful = strip_non_translatable_tokens(html.unescape(str(tweet.get("text") or "")))
     if len(meaningful) < MIN_TRANSLATABLE_TEXT_CHARS:
         return False
 

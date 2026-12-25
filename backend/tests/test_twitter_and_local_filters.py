@@ -18,6 +18,7 @@ def test_parse_twitter_cli_envelope_and_fields():
         handle="techfounder",
         name="Tech Founder",
         lang="en",
+        created_iso="2026-12-24T18:00:00Z",
         urls=["https://example.com/release"],
         quoted_tweet={
             "id": "1899999",

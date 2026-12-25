@@ -54,6 +54,13 @@ export function isSafeTwitterPosterUrl(rawUrl: string | null | undefined): boole
   }
 }
 
+/**
+ * Validate embedded tweet photo URLs against the CSP-allowlisted twimg image hosts.
+ */
+export function isSafeTwitterImageUrl(rawUrl: string | null | undefined): boolean {
+  return isSafeTwitterPosterUrl(rawUrl);
+}
+
 export interface VideoRectLike {
   top: number;
   bottom: number;

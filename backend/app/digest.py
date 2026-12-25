@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import math
 import re
@@ -289,8 +290,8 @@ def _is_tweet_filtered_for_user(tweet: dict[str, Any], active_filters: list[dict
 def _extract_theme_keys(tweet: dict[str, Any]) -> list[tuple[str, str]]:
     """Extract normalized (key, display_label) theme candidates from a tweet."""
     keys: dict[str, str] = {}
-    text = str(tweet.get("text") or "")
-    quoted_text = str((tweet.get("quotedTweet") or {}).get("text") or "")
+    text = html.unescape(str(tweet.get("text") or ""))
+    quoted_text = html.unescape(str((tweet.get("quotedTweet") or {}).get("text") or ""))
     combined = f"{text}\n{quoted_text}"
 
     for match in _HASHTAG_RE.findall(combined):
@@ -323,7 +324,8 @@ def _extract_theme_keys(tweet: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _truncate_digest_text(raw: Any, max_chars: int) -> str:
-    text = re.sub(r"\s+", " ", str(raw or "")).strip()
+    text = html.unescape(str(raw or ""))
+    text = re.sub(r"\s+", " ", text).strip()
     if len(text) <= max_chars:
         return text
     return text[: max_chars - 1].rstrip() + "…"
@@ -1409,7 +1411,7 @@ def _normalize_supporting_tweet_entry(entry: dict[str, Any], fallback_idx: int) 
     tid = str(entry.get("id") or "")
     author_obj = entry.get("author") if isinstance(entry.get("author"), dict) else {}
     handle = str(author_obj.get("handle") or entry.get("author_handle") or "").lstrip("@")
-    name = str(author_obj.get("name") or entry.get("author_name") or handle)
+    name = html.unescape(str(author_obj.get("name") or entry.get("author_name") or handle))
     avatar = str(author_obj.get("profile_image_url") or "")
     metrics_obj = entry.get("metrics") if isinstance(entry.get("metrics"), dict) else {}
     likes = int(metrics_obj.get("likes", entry.get("likes", 0)) or 0)
@@ -1430,7 +1432,7 @@ def _normalize_supporting_tweet_entry(entry: dict[str, Any], fallback_idx: int) 
         },
         "author_name": name,
         "author_handle": handle,
-        "text": str(entry.get("text") or ""),
+        "text": html.unescape(str(entry.get("text") or "")),
         "url": str(entry.get("url") or _tweet_status_url(handle, tid)),
         "created_at_iso": str(entry.get("created_at_iso") or ""),
         "metrics": {
@@ -1661,7 +1663,7 @@ async def generate_user_ai_digest(
         author = tw.get("author") or {}
         metrics = tw.get("metrics") or {}
         handle = str(author.get("screenName") or "").lstrip("@")
-        name = str(author.get("name") or handle)
+        name = html.unescape(str(author.get("name") or handle))
         avatar = str(author.get("profileImageUrl") or "")
         text_clean = _truncate_digest_text(tw.get("text"), MAX_DIGEST_TWEET_CHARS)
         quoted = tw.get("quotedTweet")

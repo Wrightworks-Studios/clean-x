@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import random
@@ -22,8 +23,10 @@ MAX_AUTHOR_HANDLE_CHARS = 64
 MAX_URL_CHARS = 200
 
 
-def _truncate_text(raw: Any, max_chars: int) -> str:
+def _truncate_text(raw: Any, max_chars: int, *, unescape: bool = True) -> str:
     text = str(raw or "")
+    if unescape and "&" in text:
+        text = html.unescape(text)
     if len(text) <= max_chars:
         return text
     if max_chars <= 1:
@@ -93,7 +96,7 @@ def build_tweet_state(
             tweet_obj["retweeted_by"] = rt_by
     raw_urls = [u for u in (tweet.get("urls") or []) if u][:5]
     if raw_urls:
-        tweet_obj["urls"] = [_truncate_text(u, MAX_URL_CHARS) for u in raw_urls]
+        tweet_obj["urls"] = [_truncate_text(u, MAX_URL_CHARS, unescape=False) for u in raw_urls]
 
     author_obj: dict[str, Any] = {
         "handle": _truncate_text(author.get("screenName"), MAX_AUTHOR_HANDLE_CHARS).strip(),

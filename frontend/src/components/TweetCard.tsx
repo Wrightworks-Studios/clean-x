@@ -19,7 +19,9 @@ import {
   tokenizeTweetText,
   tweetUrl,
 } from "../utils/format";
+import { decodeHtmlEntities } from "../utils/htmlEntities";
 import { isTranslatableTweet, NON_TEXT_LANGS, normalizeTargetLang } from "../utils/translation";
+import { isSafeTwitterImageUrl } from "../utils/videoAutoplay";
 import { MediaGrid } from "./MediaGrid";
 
 export interface TweetTranslationBarProps {
@@ -164,9 +166,18 @@ export const TweetCard: React.FC<TweetCardProps> = ({
   }, [tweet.id, translation?.target_lang, initialShowOriginal]);
 
   const href = tweetUrl(tweet.author.screenName, tweet.id);
-  const displayedText =
+  const decodedAuthorName = decodeHtmlEntities(tweet.author.name);
+  const rawDisplayedText =
     hasTranslation && !showOriginal && translation ? translation.translated_text : tweet.text || "";
+  const displayedText = decodeHtmlEntities(rawDisplayedText);
   const segments = tokenizeTweetText(displayedText);
+  const quotedAuthorName = tweet.quotedTweet
+    ? decodeHtmlEntities(tweet.quotedTweet.author.name)
+    : "";
+  const quotedText = tweet.quotedTweet ? decodeHtmlEntities(tweet.quotedTweet.text) : "";
+  const quotedHref = tweet.quotedTweet
+    ? tweetUrl(tweet.quotedTweet.author.screenName, tweet.quotedTweet.id)
+    : href;
   const sourceLangCode = ((translation?.source_lang || tweetLang || "").split("-")[0] || "").toUpperCase();
   const canTranslateOnDemand =
     !hasTranslation &&
@@ -236,14 +247,14 @@ export const TweetCard: React.FC<TweetCardProps> = ({
           {tweet.author.profileImageUrl && !imgFailed ? (
             <img
               src={tweet.author.profileImageUrl}
-              alt={tweet.author.name}
+              alt={decodedAuthorName}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover"
               loading="lazy"
             />
           ) : (
-            <span>{(tweet.author.name || tweet.author.screenName || "?").slice(0, 1).toUpperCase()}</span>
+            <span>{(decodedAuthorName || tweet.author.screenName || "?").slice(0, 1).toUpperCase()}</span>
           )}
         </button>
 
@@ -260,7 +271,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
                 }}
                 className="font-bold xc-text hover:underline truncate cursor-pointer"
               >
-                {tweet.author.name || tweet.author.screenName}
+                {decodedAuthorName || tweet.author.screenName}
               </button>
               {tweet.author.verified && (
                 <BadgeCheck className="w-4 h-4 text-[#1d9bf0] shrink-0 fill-[#1d9bf0]/15" />
@@ -384,21 +395,44 @@ export const TweetCard: React.FC<TweetCardProps> = ({
           {/* Nested Quote Tweet */}
           {tweet.quotedTweet && (
             <div
+              data-quoted-tweet-id={tweet.quotedTweet.id}
               onClick={(e) => {
                 e.stopPropagation();
                 if (tweet.quotedTweet?.id) onOpenThread(tweet.quotedTweet.id);
               }}
               className="mt-2.5 p-3 rounded-2xl border xc-border xc-hover transition"
             >
-              <div className="flex items-center gap-1.5 text-[13px]">
+              <div className="flex items-center gap-1.5 text-[13px] min-w-0">
+                {isSafeTwitterImageUrl(tweet.quotedTweet.author.profileImageUrl) && (
+                  <img
+                    src={tweet.quotedTweet.author.profileImageUrl}
+                    alt={quotedAuthorName || tweet.quotedTweet.author.screenName}
+                    referrerPolicy="no-referrer"
+                    className="w-4 h-4 rounded-full object-cover shrink-0"
+                    loading="lazy"
+                  />
+                )}
                 <span className="font-bold xc-text truncate">
-                  {tweet.quotedTweet.author.name || tweet.quotedTweet.author.screenName}
+                  {quotedAuthorName || tweet.quotedTweet.author.screenName}
                 </span>
+                {tweet.quotedTweet.author.verified && (
+                  <BadgeCheck className="w-3.5 h-3.5 text-[#1d9bf0] shrink-0 fill-[#1d9bf0]/15" />
+                )}
                 <span className="xc-muted truncate">@{tweet.quotedTweet.author.screenName}</span>
               </div>
-              <p className="mt-1 text-[14px] leading-snug xc-text whitespace-pre-wrap break-words">
-                {tweet.quotedTweet.text}
-              </p>
+              {quotedText && (
+                <p className="mt-1 text-[14px] leading-snug xc-text whitespace-pre-wrap break-words">
+                  {quotedText}
+                </p>
+              )}
+              {tweet.quotedTweet.media && tweet.quotedTweet.media.length > 0 && (
+                <MediaGrid
+                  media={tweet.quotedTweet.media}
+                  tweetHref={quotedHref}
+                  onOpenImage={onOpenImage}
+                  compact
+                />
+              )}
             </div>
           )}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import re
 import uuid
@@ -134,7 +135,7 @@ def _extract_item_candidate(item: dict[str, Any], *, source: str) -> MediaCandid
         media_type = "photo"
 
     raw_alt = item.get("altText") or item.get("alt_text")
-    alt_text = str(raw_alt).strip() if isinstance(raw_alt, str) and raw_alt.strip() else None
+    alt_text = html.unescape(str(raw_alt)).strip() if isinstance(raw_alt, str) and raw_alt.strip() else None
     return MediaCandidate(
         url=optimized_url,
         fallback_url=fallback_url,

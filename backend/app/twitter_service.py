@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import html
 import json
 import logging
 import os
@@ -148,6 +149,16 @@ def normalize_x_credentials(
     )
 
 
+def unescape_html_text(raw: Any) -> str:
+    """Single-pass HTML entity unescaping for X GraphQL text fields (100% plain-text, no HTML parsing)."""
+    if raw is None:
+        return ""
+    text = str(raw)
+    if "&" not in text:
+        return text
+    return html.unescape(text)
+
+
 def _normalize_media_list(media_raw: Any) -> list[dict[str, Any]]:
     media_list: list[dict[str, Any]] = []
     if not isinstance(media_raw, list):
@@ -175,6 +186,8 @@ def _normalize_media_list(media_raw: Any) -> list[dict[str, Any]]:
         )
         if not primary_url and not poster_url:
             continue
+        raw_alt = item.get("altText") or item.get("alt_text")
+        alt_text = unescape_html_text(raw_alt) if isinstance(raw_alt, str) and raw_alt else None
         media_list.append(
             {
                 "type": str(item.get("type") or "photo"),
@@ -182,7 +195,7 @@ def _normalize_media_list(media_raw: Any) -> list[dict[str, Any]]:
                 "width": item.get("width"),
                 "height": item.get("height"),
                 "posterUrl": str(poster_url) if poster_url else None,
-                "altText": item.get("altText") or item.get("alt_text"),
+                "altText": alt_text,
                 "durationMs": item.get("durationMs") or item.get("duration_ms"),
                 "adultContent": bool(item.get("adultContent", False)),
                 "graphicViolence": bool(item.get("graphicViolence", False)),
@@ -200,15 +213,25 @@ def normalize_tweet(raw: dict[str, Any]) -> dict[str, Any]:
     quoted_raw = raw.get("quotedTweet")
 
     quoted_tweet = None
-    if isinstance(quoted_raw, dict) and (quoted_raw.get("id") or quoted_raw.get("text")):
+    if isinstance(quoted_raw, dict) and (
+        quoted_raw.get("id") or quoted_raw.get("text") or quoted_raw.get("media")
+    ):
         q_author = quoted_raw.get("author") or {}
         q_media = _normalize_media_list(quoted_raw.get("media"))
+        q_urls = [str(u) for u in (quoted_raw.get("urls") or []) if u]
+        q_lang = str(quoted_raw.get("lang") or "").strip().lower()
+        q_created_at = str(quoted_raw.get("createdAt") or "")
+        q_created_iso = str(quoted_raw.get("createdAtISO") or "")
+        if not q_created_iso and q_created_at:
+            q_created_iso = _parse_twitter_date_to_iso(q_created_at)
+        q_handle = str(q_author.get("screenName") or q_author.get("username") or "").lstrip("@")
         quoted_tweet = {
             "id": str(quoted_raw.get("id") or ""),
-            "text": str(quoted_raw.get("text") or ""),
+            "text": unescape_html_text(quoted_raw.get("text")),
             "author": {
-                "name": str(q_author.get("name") or ""),
-                "screenName": str(q_author.get("screenName") or q_author.get("username") or ""),
+                "id": str(q_author.get("id") or ""),
+                "name": unescape_html_text(q_author.get("name")),
+                "screenName": q_handle,
                 "profileImageUrl": str(q_author.get("profileImageUrl") or ""),
                 "verified": bool(q_author.get("verified", False)),
             },
@@ -216,6 +239,16 @@ def normalize_tweet(raw: dict[str, Any]) -> dict[str, Any]:
         }
         if q_media:
             quoted_tweet["media"] = q_media
+        if q_urls:
+            quoted_tweet["urls"] = q_urls
+        if q_lang:
+            quoted_tweet["lang"] = q_lang
+        if q_created_at:
+            quoted_tweet["createdAt"] = q_created_at
+        if q_created_iso:
+            quoted_tweet["createdAtISO"] = q_created_iso
+        if quoted_raw.get("articleTitle"):
+            quoted_tweet["articleTitle"] = unescape_html_text(quoted_raw.get("articleTitle"))
 
     media_list = _normalize_media_list(media_raw)
 
@@ -225,12 +258,14 @@ def normalize_tweet(raw: dict[str, Any]) -> dict[str, Any]:
         created_iso = _parse_twitter_date_to_iso(created_at)
 
     author_handle = str(author_raw.get("screenName") or author_raw.get("username") or "").lstrip("@")
+    raw_article_title = raw.get("articleTitle")
+    article_title = unescape_html_text(raw_article_title) if isinstance(raw_article_title, str) and raw_article_title else None
     return {
         "id": str(raw.get("id") or ""),
-        "text": str(raw.get("text") or ""),
+        "text": unescape_html_text(raw.get("text")),
         "author": {
             "id": str(author_raw.get("id") or ""),
-            "name": str(author_raw.get("name") or author_handle),
+            "name": unescape_html_text(author_raw.get("name") or author_handle),
             "screenName": author_handle,
             "profileImageUrl": str(author_raw.get("profileImageUrl") or ""),
             "verified": bool(author_raw.get("verified", False)),
@@ -257,7 +292,7 @@ def normalize_tweet(raw: dict[str, Any]) -> dict[str, Any]:
         "conversationId": raw.get("conversationId"),
         "inReplyToStatusId": raw.get("inReplyToStatusId"),
         "inReplyToScreenName": raw.get("inReplyToScreenName"),
-        "articleTitle": raw.get("articleTitle"),
+        "articleTitle": article_title,
         "quotedTweet": quoted_tweet,
     }
 
@@ -579,7 +614,7 @@ class TwitterService:
         if not isinstance(profile, dict):
             profile = {}
         screen_name = str(profile.get("screenName") or profile.get("username") or "").lstrip("@")
-        display_name = str(profile.get("name") or screen_name)
+        display_name = unescape_html_text(profile.get("name") or screen_name)
         avatar = str(profile.get("profileImageUrl") or "")
         now = utc_now_iso()
 
@@ -803,13 +838,17 @@ class TwitterService:
         data = res.get("data")
         if not isinstance(data, dict):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User @{clean} not found")
-        rest_id = str(data.get("id") or "").strip()
+        normalized_profile = dict(data)
+        for field in ("name", "bio", "location"):
+            if isinstance(normalized_profile.get(field), str):
+                normalized_profile[field] = unescape_html_text(normalized_profile[field])
+        rest_id = str(normalized_profile.get("id") or "").strip()
         if rest_id:
             self._handle_rest_ids[(user["id"], clean.lower())] = (
                 rest_id,
                 datetime.now(timezone.utc).timestamp(),
             )
-        return data
+        return normalized_profile
 
     def get_cached_thread(
         self,

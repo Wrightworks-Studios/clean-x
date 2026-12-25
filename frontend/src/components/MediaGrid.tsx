@@ -1,7 +1,9 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { Play, ExternalLink } from "lucide-react";
 import type { TweetMedia } from "../types";
+import { decodeHtmlEntities } from "../utils/htmlEntities";
 import {
+  isSafeTwitterImageUrl,
   isSafeTwitterPosterUrl,
   isSafeTwitterVideoUrl,
   useVideoAutoplay,
@@ -12,6 +14,7 @@ interface MediaGridProps {
   media: TweetMedia[];
   tweetHref: string;
   onOpenImage: (images: string[], startIndex: number) => void;
+  compact?: boolean;
 }
 
 function formatDurationMs(durationMs?: number | null): string | null {
@@ -25,9 +28,13 @@ function formatDurationMs(durationMs?: number | null): string | null {
 const ExternalVideoFallback: React.FC<{
   vid: TweetMedia;
   tweetHref: string;
-}> = ({ vid, tweetHref }) => {
+  compact?: boolean;
+}> = ({ vid, tweetHref, compact = false }) => {
   const safePoster = isSafeTwitterPosterUrl(vid.posterUrl) ? vid.posterUrl! : undefined;
   const durationLabel = formatDurationMs(vid.durationMs);
+  const decodedAlt = vid.altText ? decodeHtmlEntities(vid.altText) : "Video preview";
+  const roundedClass = compact ? "rounded-xl" : "rounded-2xl";
+  const maxHeightClass = compact ? "max-h-[360px]" : "max-h-[380px]";
 
   return (
     <a
@@ -35,14 +42,14 @@ const ExternalVideoFallback: React.FC<{
       target="_blank"
       rel="noopener noreferrer"
       onClick={(e) => e.stopPropagation()}
-      className="mt-2.5 block relative rounded-2xl overflow-hidden border xc-border group bg-black/40"
+      className={`mt-2.5 block relative ${roundedClass} overflow-hidden border xc-border group bg-black/40`}
     >
       {safePoster ? (
         <img
           src={safePoster}
-          alt={vid.altText || "Video preview"}
+          alt={decodedAlt}
           referrerPolicy="no-referrer"
-          className="w-full max-h-[380px] object-cover group-hover:opacity-90 transition-opacity"
+          className={`w-full ${maxHeightClass} object-cover group-hover:opacity-90 transition-opacity`}
           loading="lazy"
         />
       ) : (
@@ -67,10 +74,11 @@ const ExternalVideoFallback: React.FC<{
   );
 };
 
-const InlineVideoPlayer: React.FC<{
+export const InlineVideoPlayer: React.FC<{
   vid: TweetMedia;
   tweetHref: string;
-}> = ({ vid, tweetHref }) => {
+  compact?: boolean;
+}> = ({ vid, tweetHref, compact = false }) => {
   const reactId = useId();
   const coordinator = useVideoAutoplay();
   const { surface, scrollRootRef } = useVideoSurface();
@@ -85,6 +93,9 @@ const InlineVideoPlayer: React.FC<{
   const safePoster = isSafeTwitterPosterUrl(vid.posterUrl) ? vid.posterUrl!.trim() : undefined;
   const isGif = vid.type === "animated_gif";
   const durationLabel = formatDurationMs(vid.durationMs);
+  const decodedAlt = vid.altText ? decodeHtmlEntities(vid.altText) : isGif ? "Animated GIF" : "Video";
+  const maxHeightClass = compact ? "max-h-[360px]" : "max-h-[520px]";
+  const roundedClass = compact ? "rounded-xl" : "rounded-2xl";
 
   // Enforce muted default directly on the DOM node (React JSX muted attribute quirk)
   useEffect(() => {
@@ -164,7 +175,7 @@ const InlineVideoPlayer: React.FC<{
   }, [coordinator, reactId, safeVideoSrc, playbackFailed, surface, scrollRootRef]);
 
   if (!safeVideoSrc || playbackFailed) {
-    return <ExternalVideoFallback vid={vid} tweetHref={tweetHref} />;
+    return <ExternalVideoFallback vid={vid} tweetHref={tweetHref} compact={compact} />;
   }
 
   const aspectStyle: React.CSSProperties | undefined =
@@ -176,8 +187,9 @@ const InlineVideoPlayer: React.FC<{
     <div
       ref={containerRef}
       style={aspectStyle}
+      data-no-swipe="true"
       onClick={(e) => e.stopPropagation()}
-      className="mt-2.5 relative w-full max-h-[520px] rounded-2xl overflow-hidden border xc-border bg-black flex items-center justify-center"
+      className={`mt-2.5 relative w-full ${maxHeightClass} ${roundedClass} overflow-hidden border xc-border bg-black flex items-center justify-center`}
     >
       <video
         ref={videoRef}
@@ -188,7 +200,7 @@ const InlineVideoPlayer: React.FC<{
         controls
         loop={isGif}
         preload={isNearViewport ? "metadata" : "none"}
-        aria-label={vid.altText || (isGif ? "Animated GIF" : "Video")}
+        aria-label={decodedAlt}
         onClick={(e) => e.stopPropagation()}
         onPlay={() => {
           setIsPlaying(true);
@@ -202,7 +214,7 @@ const InlineVideoPlayer: React.FC<{
           setIsPlaying(false);
           setPlaybackFailed(true);
         }}
-        className="w-full h-full max-h-[520px] object-contain bg-black block"
+        className={`w-full h-full ${maxHeightClass} object-contain bg-black block`}
       />
 
       {!isPlaying && (
@@ -229,16 +241,24 @@ const InlineVideoPlayer: React.FC<{
   );
 };
 
-export const MediaGrid: React.FC<MediaGridProps> = ({ media, tweetHref, onOpenImage }) => {
+export const MediaGrid: React.FC<MediaGridProps> = ({
+  media,
+  tweetHref,
+  onOpenImage,
+  compact = false,
+}) => {
   if (!media || media.length === 0) return null;
 
-  const photos = media.filter((m) => m.type === "photo");
+  const photos = media.filter((m) => m.type === "photo" && isSafeTwitterImageUrl(m.url));
   const videos = media.filter((m) => m.type === "video" || m.type === "animated_gif");
   const photoUrls = photos.map((p) => p.url);
+  const roundedClass = compact ? "rounded-xl" : "rounded-2xl";
+  const singlePhotoMaxHeight = compact ? "max-h-[360px]" : "max-h-[460px]";
 
   if (photos.length === 0) {
-    const vid = videos[0] ?? media[0];
-    return <InlineVideoPlayer vid={vid} tweetHref={tweetHref} />;
+    if (videos.length === 0) return null;
+    const vid = videos[0];
+    return <InlineVideoPlayer vid={vid} tweetHref={tweetHref} compact={compact} />;
   }
 
   const count = Math.min(photos.length, 4);
@@ -254,24 +274,28 @@ export const MediaGrid: React.FC<MediaGridProps> = ({ media, tweetHref, onOpenIm
   return (
     <>
       <div
-        className={`mt-2.5 grid gap-0.5 rounded-2xl overflow-hidden border xc-border ${gridClass}`}
+        className={`mt-2.5 grid gap-0.5 ${roundedClass} overflow-hidden border xc-border ${gridClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         {photos.slice(0, 4).map((item, idx) => {
           const spanClass = count === 3 && idx === 0 ? "row-span-2" : "";
+          const decodedAlt = item.altText ? decodeHtmlEntities(item.altText) : "Tweet media";
           return (
             <button
               key={`${item.url}-${idx}`}
               type="button"
-              onClick={() => onOpenImage(photoUrls, idx)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenImage(photoUrls, idx);
+              }}
               className={`relative block w-full h-full overflow-hidden bg-black/20 cursor-zoom-in focus:outline-none ${spanClass}`}
             >
               <img
                 src={item.url}
-                alt={item.altText || "Tweet media"}
+                alt={decodedAlt}
                 referrerPolicy="no-referrer"
                 className={`w-full h-full object-cover hover:brightness-95 transition ${
-                  count === 1 ? "max-h-[460px]" : ""
+                  count === 1 ? singlePhotoMaxHeight : ""
                 }`}
                 loading="lazy"
               />
@@ -279,7 +303,9 @@ export const MediaGrid: React.FC<MediaGridProps> = ({ media, tweetHref, onOpenIm
           );
         })}
       </div>
-      {videos.length > 0 && <InlineVideoPlayer vid={videos[0]} tweetHref={tweetHref} />}
+      {videos.length > 0 && (
+        <InlineVideoPlayer vid={videos[0]} tweetHref={tweetHref} compact={compact} />
+      )}
     </>
   );
 };

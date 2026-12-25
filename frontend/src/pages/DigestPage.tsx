@@ -41,6 +41,7 @@ import {
   REASONING_LEVEL_OPTIONS,
 } from "../utils/digestLlm";
 import { formatCompactNumber, formatRelativeTime, tweetUrl } from "../utils/format";
+import { decodeHtmlEntities } from "../utils/htmlEntities";
 import { useHeadroom } from "../hooks/useHeadroom";
 import { SafeMarkdown } from "../components/SafeMarkdown";
 import { StandaloneStatusBarScrim } from "../components/StandaloneStatusBarScrim";
@@ -583,9 +584,9 @@ export const DigestPage: React.FC<DigestPageProps> = ({
         return {
           index: src.citation_index ?? src.index ?? idx + 1,
           id: src.id,
-          authorName: src.author?.name || src.author_name || handle,
+          authorName: decodeHtmlEntities(src.author?.name || src.author_name || handle),
           authorHandle: handle,
-          text: src.text,
+          text: decodeHtmlEntities(src.text),
           url: src.url || tweetUrl(handle, src.id),
           digestProb: src.digest_prob ?? null,
           signal: src.signal_score ?? src.signal ?? null,
@@ -597,9 +598,9 @@ export const DigestPage: React.FC<DigestPageProps> = ({
       return profilePosts.posts.map((tw, idx) => ({
         index: idx + 1,
         id: tw.id,
-        authorName: tw.author?.name || tw.author?.screenName || "",
+        authorName: decodeHtmlEntities(tw.author?.name || tw.author?.screenName || ""),
         authorHandle: tw.author?.screenName || "",
-        text: tw.text,
+        text: decodeHtmlEntities(tw.text),
         url: tweetUrl(tw.author?.screenName || "", tw.id),
         digestProb: tw.digest_prob ?? null,
         signal: tw.digest_signal ?? tw.scores?.signal ?? null,

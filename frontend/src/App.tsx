@@ -1194,6 +1194,7 @@ export const App: React.FC = () => {
         threadScoreEvent={threadScoreEvent}
         onToggleFilterComments={handleToggleFilterComments}
         onClose={closeOverlays}
+        onOpenThread={openThreadOverlay}
         onOpenAuthor={openAuthorOverlay}
         onOpenSearch={openSearchWith}
         onOpenImage={(images, index) => setLightbox({ images, index })}

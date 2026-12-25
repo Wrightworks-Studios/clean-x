@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import type { SupportingTweetRef } from "../types";
+import { decodeHtmlEntities } from "../utils/htmlEntities";
 import { parseSafeMarkdown, type InlineToken } from "../utils/safeMarkdown";
 
 export interface SafeMarkdownProps {
@@ -30,13 +31,13 @@ export function renderSafeMarkdownTree({
         case "bold":
           return (
             <strong key={idx} className="font-bold xc-text">
-              {tok.text}
+              {decodeHtmlEntities(tok.text)}
             </strong>
           );
         case "italic":
           return (
             <em key={idx} className="italic">
-              {tok.text}
+              {decodeHtmlEntities(tok.text)}
             </em>
           );
         case "code":
@@ -45,7 +46,7 @@ export function renderSafeMarkdownTree({
               key={idx}
               className="px-1.5 py-0.5 rounded xc-bg border xc-border font-mono text-[12px] xc-text"
             >
-              {tok.text}
+              {decodeHtmlEntities(tok.text)}
             </code>
           );
         case "link":
@@ -57,16 +58,17 @@ export function renderSafeMarkdownTree({
               rel="noopener noreferrer"
               className="text-[#1d9bf0] hover:underline break-words"
             >
-              {tok.label}
+              {decodeHtmlEntities(tok.label)}
             </a>
           );
         case "citation": {
           const ref = citationMap.get(tok.index);
           const handle = ref?.author?.handle || ref?.author_handle || "";
-          const snippet = ref?.text
-            ? ref.text.length > 130
-              ? `${ref.text.slice(0, 129).trimEnd()}…`
-              : ref.text
+          const decodedRefText = ref?.text ? decodeHtmlEntities(ref.text) : "";
+          const snippet = decodedRefText
+            ? decodedRefText.length > 130
+              ? `${decodedRefText.slice(0, 129).trimEnd()}…`
+              : decodedRefText
             : "";
           const tooltip = ref
             ? `@${handle}: ${snippet}`
@@ -97,7 +99,7 @@ export function renderSafeMarkdownTree({
           );
         }
         default:
-          return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
+          return <React.Fragment key={idx}>{decodeHtmlEntities(tok.text)}</React.Fragment>;
       }
     });
 
