@@ -131,6 +131,78 @@ def test_b1_member_cannot_exfiltrate_household_llm_key_via_personal_base_url(app
     assert seen_requests[-1][1].get("authorization") == "Bearer sk-member-own-key"
 
 
+def test_b1_deepseek_household_key_isolation_allows_safe_reasoning_effort_override(app_factory, monkeypatch):
+    """Non-admin inheriting household DeepSeek key cannot redirect key/base_url, while personal reasoning_effort stays safe."""
+    _stub_public_dns(monkeypatch)
+    seen: list[tuple[str, dict[str, str], dict]] = []
+
+    def llm_handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), dict(request.headers), json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "choices": [{"message": {"content": "## Safe DeepSeek Digest"}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+            },
+        )
+
+    app = app_factory(digest_llm_handler=llm_handler)
+    admin_client = TestClient(app)
+    member_client = TestClient(app)
+
+    setup_admin(admin_client, username="admin", password="Password123!")
+    inv = admin_client.post("/api/admin/invites", json={"role": "member"}).json()["invite"]["code"]
+    member = member_client.post(
+        "/api/auth/register",
+        json={"invite_code": inv, "username": "member_ds", "password": "MemberPassword123!"},
+    ).json()["user"]
+
+    # Admin configures household DeepSeek key
+    assert admin_client.put(
+        "/api/admin/digest-llm",
+        json={
+            "provider": "deepseek",
+            "api_key": "sk-hh-deepseek-secret",
+            "model": "deepseek-flash",
+            "reasoning_effort": "low",
+        },
+    ).status_code == 200
+
+    # SSRF validation blocks private/HTTP custom base_url for DeepSeek
+    assert admin_client.put(
+        "/api/admin/digest-llm",
+        json={"provider": "deepseek", "base_url": "http://127.0.0.1:8080/v1"},
+    ).status_code == 400
+    assert member_client.patch(
+        "/api/settings",
+        json={"digest_llm_provider": "deepseek", "digest_llm_base_url": "https://169.254.169.254/v1"},
+    ).status_code == 400
+
+    # Non-admin without personal key tries to hijack provider/base_url AND picks reasoning_effort="high"
+    assert member_client.patch(
+        "/api/settings",
+        json={
+            "digest_llm_provider": "openai",
+            "digest_llm_base_url": "https://attacker.example/v1",
+            "digest_llm_reasoning_effort": "high",
+        },
+    ).status_code == 200
+
+    app.state.twitter.cache_tweets(member["id"], "for-you", [make_sample_tweet("ds1", "DeepSeek post")])
+    gen = member_client.post("/api/digest/generate")
+    assert gen.status_code == 200, gen.text
+    assert len(seen) == 1
+    req_url, req_hdrs, req_body = seen[0]
+    # Must still hit official api.deepseek.com with household key, NEVER attacker.example
+    assert req_url == "https://api.deepseek.com/v1/chat/completions"
+    assert req_hdrs.get("authorization") == "Bearer sk-hh-deepseek-secret"
+    assert "attacker.example" not in req_url
+    # Safe personal reasoning_effort="high" IS honored
+    assert req_body["thinking"] == {"type": "enabled"}
+    assert req_body["reasoning_effort"] == "high"
+
+
 @pytest.mark.asyncio
 async def test_b1_llm_base_url_ssrf_and_redirect_blocking(app_factory, tmp_path: Path, monkeypatch):
     """Reject non-HTTPS, private/loopback/link-local/metadata IPs, DNS rebinding, redirects; gate private opt-in to admin only."""
@@ -339,6 +411,7 @@ async def test_b3_search_flag_injection_cursor_validation_and_env_allowlist(app_
     monkeypatch.setenv("OIDC_CLIENT_SECRET", "oidc-secret")
     monkeypatch.setenv("DIGEST_LLM_API_KEY", "llm-secret")
     monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-secret")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal:3128")
 
     env = app.state.twitter._build_env_for_user(user)
@@ -348,6 +421,7 @@ async def test_b3_search_flag_injection_cursor_validation_and_env_allowlist(app_
         "OIDC_CLIENT_SECRET",
         "DIGEST_LLM_API_KEY",
         "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
     ):
         assert forbidden not in env
     assert env["TWITTER_AUTH_TOKEN"] == "tok_x"

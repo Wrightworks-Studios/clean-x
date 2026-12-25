@@ -25,10 +25,15 @@ import type {
   DigestFeedSource,
   DigestLLMSettingsInfo,
   DigestProfile,
+  DigestProfileReasoningEffort,
   DigestResponse,
   DigestStyle,
   GeneratedAiDigest,
 } from "../types";
+import {
+  formatReasoningEffortLabel,
+  REASONING_LEVEL_OPTIONS,
+} from "../utils/digestLlm";
 import { formatCompactNumber, formatRelativeTime, tweetUrl } from "../utils/format";
 import { SafeMarkdown } from "../components/SafeMarkdown";
 import { TweetCard } from "../components/TweetCard";
@@ -39,6 +44,10 @@ interface DigestPageProps {
   onOpenSearch: (q: string) => void;
   onOpenImage: (images: string[], idx: number) => void;
   onGoToSettings: () => void;
+  initialProfiles?: DigestProfile[];
+  initialHistory?: GeneratedAiDigest[];
+  initialLlmInfo?: DigestLLMSettingsInfo | null;
+  initialDrawerMode?: "closed" | "edit" | "create";
 }
 
 const TOPIC_META: Record<string, { label: string; icon: React.ReactNode; accent: string }> = {
@@ -58,6 +67,7 @@ interface ProfileFormDraft {
   feed_sources: DigestFeedSource;
   exclude_filtered: boolean;
   max_posts: number;
+  reasoning_effort: DigestProfileReasoningEffort;
 }
 
 function draftFromProfile(profile: DigestProfile): ProfileFormDraft {
@@ -69,6 +79,7 @@ function draftFromProfile(profile: DigestProfile): ProfileFormDraft {
     feed_sources: profile.feed_sources,
     exclude_filtered: profile.exclude_filtered,
     max_posts: profile.max_posts,
+    reasoning_effort: profile.reasoning_effort || "inherit",
   };
 }
 
@@ -78,6 +89,10 @@ export const DigestPage: React.FC<DigestPageProps> = ({
   onOpenSearch,
   onOpenImage,
   onGoToSettings,
+  initialProfiles = [],
+  initialHistory = [],
+  initialLlmInfo = null,
+  initialDrawerMode = "closed",
 }) => {
   const [hours, setHours] = useState(24);
   const [minSignal, setMinSignal] = useState(1.5);
@@ -87,21 +102,28 @@ export const DigestPage: React.FC<DigestPageProps> = ({
   const [scoring, setScoring] = useState(false);
 
   // Multi-profile AI Digest state
-  const [llmInfo, setLlmInfo] = useState<DigestLLMSettingsInfo | null>(null);
-  const [profiles, setProfiles] = useState<DigestProfile[]>([]);
-  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [llmInfo, setLlmInfo] = useState<DigestLLMSettingsInfo | null>(initialLlmInfo);
+  const [profiles, setProfiles] = useState<DigestProfile[]>(initialProfiles);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(
+    initialProfiles[0]?.id ?? null
+  );
   const [defaultInstructions, setDefaultInstructions] = useState(DEFAULT_INSTRUCTIONS);
 
-  const [drawerMode, setDrawerMode] = useState<"closed" | "edit" | "create">("closed");
-  const [draft, setDraft] = useState<ProfileFormDraft>({
-    name: "",
-    custom_instructions: DEFAULT_INSTRUCTIONS,
-    style: "executive",
-    window_hours: 24,
-    feed_sources: "both",
-    exclude_filtered: true,
-    max_posts: 45,
-  });
+  const [drawerMode, setDrawerMode] = useState<"closed" | "edit" | "create">(initialDrawerMode);
+  const [draft, setDraft] = useState<ProfileFormDraft>(
+    initialProfiles[0]
+      ? draftFromProfile(initialProfiles[0])
+      : {
+          name: "",
+          custom_instructions: DEFAULT_INSTRUCTIONS,
+          style: "executive",
+          window_hours: 24,
+          feed_sources: "both",
+          exclude_filtered: true,
+          max_posts: 45,
+          reasoning_effort: "inherit",
+        }
+  );
 
   const [savingProfile, setSavingProfile] = useState(false);
   const [deletingProfile, setDeletingProfile] = useState(false);
@@ -109,8 +131,10 @@ export const DigestPage: React.FC<DigestPageProps> = ({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
-  const [history, setHistory] = useState<GeneratedAiDigest[]>([]);
-  const [selectedDigestId, setSelectedDigestId] = useState<string | null>(null);
+  const [history, setHistory] = useState<GeneratedAiDigest[]>(initialHistory);
+  const [selectedDigestId, setSelectedDigestId] = useState<string | null>(
+    initialHistory[0]?.id ?? null
+  );
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [highlightedCitation, setHighlightedCitation] = useState<number | null>(null);
 
@@ -206,6 +230,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
       feed_sources: "both",
       exclude_filtered: true,
       max_posts: 45,
+      reasoning_effort: "inherit",
     });
     setDrawerMode("create");
   };
@@ -240,6 +265,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
           feed_sources: draft.feed_sources,
           exclude_filtered: draft.exclude_filtered,
           max_posts: draft.max_posts,
+          reasoning_effort: draft.reasoning_effort,
         });
         savedProfile = res.profile;
         setProfiles(res.profiles);
@@ -257,6 +283,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
           feed_sources: draft.feed_sources,
           exclude_filtered: draft.exclude_filtered,
           max_posts: draft.max_posts,
+          reasoning_effort: draft.reasoning_effort,
         });
         savedProfile = res.profile;
         setProfiles(res.profiles);
@@ -481,7 +508,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold xc-muted mb-1">Style</label>
                 <div className="flex rounded-xl border xc-border xc-bg p-0.5">
@@ -503,8 +530,11 @@ export const DigestPage: React.FC<DigestPageProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold xc-muted mb-1">Time Window</label>
+                <label htmlFor="profile-window-hours" className="block text-[11px] font-semibold xc-muted mb-1">
+                  Time Window
+                </label>
                 <select
+                  id="profile-window-hours"
                   value={draft.window_hours}
                   onChange={(e) =>
                     setDraft((prev) => ({ ...prev, window_hours: Number(e.target.value) }))
@@ -519,8 +549,11 @@ export const DigestPage: React.FC<DigestPageProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold xc-muted mb-1">Feed Sources</label>
+                <label htmlFor="profile-feed-sources" className="block text-[11px] font-semibold xc-muted mb-1">
+                  Feed Sources
+                </label>
                 <select
+                  id="profile-feed-sources"
                   value={draft.feed_sources}
                   onChange={(e) =>
                     setDraft((prev) => ({
@@ -533,6 +566,32 @@ export const DigestPage: React.FC<DigestPageProps> = ({
                   <option value="both">For You + Following</option>
                   <option value="for-you">For You only</option>
                   <option value="following">Following only</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="profile-reasoning-effort" className="block text-[11px] font-semibold xc-muted mb-1">
+                  Reasoning Level
+                </label>
+                <select
+                  id="profile-reasoning-effort"
+                  value={draft.reasoning_effort}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      reasoning_effort: e.target.value as DigestProfileReasoningEffort,
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-xl xc-bg border xc-border text-xs xc-text"
+                >
+                  <option value="inherit">
+                    Use account default ({formatReasoningEffortLabel(llmInfo?.effective_reasoning_effort)})
+                  </option>
+                  {REASONING_LEVEL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -700,7 +759,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
               <div>
                 <h2 className="text-sm font-extrabold xc-text">Bring Your Own AI Digest Provider</h2>
                 <p className="text-xs xc-muted mt-0.5 leading-relaxed">
-                  Add an OpenAI-compatible (OpenAI, OpenRouter, Groq, Ollama), Anthropic, or Google Gemini API key in Settings to synthesize briefings for each of your named Digest profiles. Your Jev-ranked digest below works right away.
+                  Add an OpenAI-compatible (OpenAI, OpenRouter, Groq, Ollama), DeepSeek, Anthropic, or Google Gemini API key in Settings to synthesize briefings for each of your named Digest profiles. Your Jev-ranked digest below works right away.
                 </p>
               </div>
             </div>
@@ -727,6 +786,12 @@ export const DigestPage: React.FC<DigestPageProps> = ({
                 <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-[#1d9bf0]/15 text-[#1d9bf0]">
                   {activeAiDigest.provider} · {activeAiDigest.model}
                 </span>
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/25"
+                  title={`Reasoning level: ${activeAiDigest.reasoning_effort || "default"}`}
+                >
+                  Reasoning: {formatReasoningEffortLabel(activeAiDigest.reasoning_effort)}
+                </span>
                 <span className="text-[11px] xc-muted">
                   {activeAiDigest.post_count} posts · {formatRelativeTime(activeAiDigest.created_at)}
                 </span>
@@ -742,11 +807,11 @@ export const DigestPage: React.FC<DigestPageProps> = ({
                       setSelectedDigestId(e.target.value);
                       setHighlightedCitation(null);
                     }}
-                    className="px-2 py-1 rounded-lg xc-bg border xc-border text-[11px] xc-text max-w-[200px]"
+                    className="px-2 py-1 rounded-lg xc-bg border xc-border text-[11px] xc-text max-w-[260px]"
                   >
                     {history.map((d, idx) => (
                       <option key={d.id} value={d.id}>
-                        {idx === 0 ? "Latest" : `Run #${history.length - idx}`} · {formatRelativeTime(d.created_at)} ({d.post_count} posts)
+                        {idx === 0 ? "Latest" : `Run #${history.length - idx}`} · {formatRelativeTime(d.created_at)} · {d.model} · {formatReasoningEffortLabel(d.reasoning_effort)} ({d.post_count} posts)
                       </option>
                     ))}
                   </select>
@@ -833,9 +898,19 @@ export const DigestPage: React.FC<DigestPageProps> = ({
         ) : (
           <div className="p-4 rounded-2xl border xc-border xc-elevated flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <h2 className="text-sm font-extrabold xc-text flex items-center gap-1.5">
+              <h2 className="text-sm font-extrabold xc-text flex items-center gap-1.5 flex-wrap">
                 <Wand2 className="w-4 h-4 text-[#1d9bf0]" />
-                {activeProfile?.name || "AI Briefing"} ({llmInfo.effective_provider} · {llmInfo.effective_model})
+                <span>
+                  {activeProfile?.name || "AI Briefing"} ({llmInfo.effective_provider} · {llmInfo.effective_model})
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/25">
+                  Reasoning:{" "}
+                  {formatReasoningEffortLabel(
+                    activeProfile?.reasoning_effort && activeProfile.reasoning_effort !== "inherit"
+                      ? activeProfile.reasoning_effort
+                      : llmInfo.effective_reasoning_effort
+                  )}
+                </span>
               </h2>
               <p className="text-xs xc-muted mt-0.5 leading-relaxed">
                 {activeProfile ? (

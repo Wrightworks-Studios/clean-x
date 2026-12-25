@@ -20,7 +20,13 @@ from ..auth import (
 from ..config import Settings
 from ..crypto import CryptoManager
 from ..db import Database, utc_now_iso
-from ..digest_llm import default_base_url_for, default_model_for, normalize_provider, sanitize_api_key
+from ..digest_llm import (
+    default_base_url_for,
+    default_model_for,
+    normalize_provider,
+    normalize_reasoning_effort,
+    sanitize_api_key,
+)
 from ..filtering import FilterEngine
 from ..models import (
     AdminCreateUserRequest,
@@ -283,6 +289,11 @@ def get_household_digest_llm_settings(
         or settings.digest_llm_base_url
         or (default_base_url_for(provider) if provider else "")
     )
+    reasoning_effort = (
+        normalize_reasoning_effort(db.get_setting("digest_llm_reasoning_effort"))
+        or normalize_reasoning_effort(settings.digest_llm_reasoning_effort)
+        or "default"
+    )
     return {
         "has_db_api_key": has_db_key,
         "has_env_api_key": has_env_key,
@@ -290,6 +301,7 @@ def get_household_digest_llm_settings(
         "provider": provider,
         "model": model,
         "base_url": base_url,
+        "reasoning_effort": reasoning_effort,
     }
 
 
@@ -337,5 +349,11 @@ def update_household_digest_llm_settings(
             db.set_setting("digest_llm_base_url", clean_base)
         else:
             db.delete_setting("digest_llm_base_url")
+
+    if body.reasoning_effort is not None:
+        clean_effort = normalize_reasoning_effort(body.reasoning_effort)
+        if not clean_effort:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid reasoning_effort value.")
+        db.set_setting("digest_llm_reasoning_effort", clean_effort)
 
     return get_household_digest_llm_settings(request, _admin)

@@ -95,6 +95,7 @@ def create_profile(
         feed_sources=body.feed_sources,
         exclude_filtered=body.exclude_filtered,
         max_posts=body.max_posts,
+        reasoning_effort=body.reasoning_effort,
     )
     return {
         "profile": created,

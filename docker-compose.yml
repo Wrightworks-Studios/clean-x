@@ -40,11 +40,12 @@ services:
       TYPESAFE_BASE_URL: "${TYPESAFE_BASE_URL:-https://api.typesafe.ai}"
       JEV_MAX_CONCURRENCY: "${JEV_MAX_CONCURRENCY:-8}"
 
-      # Optional BYO LLM for AI-Generated Digests (can also be configured in Admin Settings UI)
+      # Optional BYO LLM for AI-Generated Digests (openai, deepseek, anthropic, gemini; also configurable in Admin UI)
       DIGEST_LLM_PROVIDER: "${DIGEST_LLM_PROVIDER:-}"
       DIGEST_LLM_API_KEY: "${DIGEST_LLM_API_KEY:-}"
       DIGEST_LLM_MODEL: "${DIGEST_LLM_MODEL:-}"
       DIGEST_LLM_BASE_URL: "${DIGEST_LLM_BASE_URL:-}"
+      DIGEST_LLM_REASONING_EFFORT: "${DIGEST_LLM_REASONING_EFFORT:-default}"
       ALLOW_PRIVATE_LLM_BASE_URLS: "${ALLOW_PRIVATE_LLM_BASE_URLS:-false}"
 
       # X.com / twitter-cli

@@ -267,6 +267,14 @@ MIGRATIONS: list[tuple[int, str]] = [
         FROM user_feed_items;
         """,
     ),
+    (
+        5,
+        """
+        ALTER TABLE users ADD COLUMN digest_llm_reasoning_effort TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE digest_profiles ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'inherit';
+        ALTER TABLE user_digests ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'default';
+        """,
+    ),
 ]
 
 

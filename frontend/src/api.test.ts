@@ -258,4 +258,73 @@ describe("apiFetch and Jev settings requests", () => {
       include_media: false,
     });
   });
+
+  it("sends DeepSeek provider and reasoning_effort across admin LLM, user settings, and Digest profiles", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            has_db_api_key: true,
+            has_env_api_key: false,
+            configured: true,
+            provider: "deepseek",
+            model: "deepseek-flash",
+            base_url: "https://api.deepseek.com/v1",
+            reasoning_effort: "high",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            profile: {
+              id: "prof_ds",
+              name: "Deep Weekly",
+              custom_instructions: "Deep synthesis.",
+              style: "detailed",
+              window_hours: 168,
+              feed_sources: "both",
+              exclude_filtered: true,
+              max_posts: 45,
+              reasoning_effort: "max",
+              sort_order: 1,
+              created_at: "2026-12-24T20:00:00Z",
+              updated_at: "2026-12-24T20:00:00Z",
+            },
+            profiles: [],
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const adminRes = await api.adminUpdateDigestLLM({
+      provider: "deepseek",
+      api_key: "sk-ds",
+      model: "deepseek-flash",
+      reasoning_effort: "high",
+    });
+    expect(adminRes.provider).toBe("deepseek");
+    expect(adminRes.reasoning_effort).toBe("high");
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toEqual({
+      provider: "deepseek",
+      api_key: "sk-ds",
+      model: "deepseek-flash",
+      reasoning_effort: "high",
+    });
+
+    const profRes = await api.createDigestProfile({
+      name: "Deep Weekly",
+      style: "detailed",
+      reasoning_effort: "max",
+    });
+    expect(profRes.profile.reasoning_effort).toBe("max");
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body as string)).toEqual({
+      name: "Deep Weekly",
+      style: "detailed",
+      reasoning_effort: "max",
+    });
+  });
 });

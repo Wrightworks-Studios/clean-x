@@ -64,11 +64,12 @@ class Settings:
     typesafe_model: str
     jev_max_concurrency: int
 
-    # Optional BYO LLM for AI-generated Digests (OpenAI-compatible / Anthropic / Gemini)
+    # Optional BYO LLM for AI-generated Digests (OpenAI-compatible / DeepSeek / Anthropic / Gemini)
     digest_llm_provider: str = ""
     digest_llm_api_key: str = ""
     digest_llm_model: str = ""
     digest_llm_base_url: str = ""
+    digest_llm_reasoning_effort: str = "default"
     allow_private_llm_base_urls: bool = False
 
     # Proxy & API docs hardening
@@ -141,6 +142,7 @@ def load_settings() -> Settings:
         digest_llm_api_key=_resolve_env_digest_api_key(),
         digest_llm_model=os.getenv("DIGEST_LLM_MODEL", "").strip(),
         digest_llm_base_url=os.getenv("DIGEST_LLM_BASE_URL", "").strip().rstrip("/"),
+        digest_llm_reasoning_effort=_resolve_env_digest_reasoning_effort(),
         allow_private_llm_base_urls=_env_bool("ALLOW_PRIVATE_LLM_BASE_URLS", False),
         forwarded_allow_ips=(
             os.getenv("FORWARDED_ALLOW_IPS", "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16").strip()
@@ -152,9 +154,16 @@ def load_settings() -> Settings:
 
 def _resolve_env_digest_provider() -> str:
     raw = os.getenv("DIGEST_LLM_PROVIDER", "").strip().lower()
-    if raw in {"openai", "anthropic", "gemini"}:
+    if raw in {"openai", "deepseek", "anthropic", "gemini"}:
         return raw
     return ""
+
+
+def _resolve_env_digest_reasoning_effort() -> str:
+    raw = os.getenv("DIGEST_LLM_REASONING_EFFORT", "default").strip().lower()
+    if raw in {"default", "none", "low", "medium", "high", "max"}:
+        return raw
+    return "default"
 
 
 def _resolve_env_digest_api_key() -> str:
@@ -165,6 +174,8 @@ def _resolve_env_digest_api_key() -> str:
     provider = _resolve_env_digest_provider()
     if provider == "openai":
         return os.getenv("OPENAI_API_KEY", "").strip()
+    if provider == "deepseek":
+        return os.getenv("DEEPSEEK_API_KEY", "").strip()
     if provider == "anthropic":
         return os.getenv("ANTHROPIC_API_KEY", "").strip()
     if provider == "gemini":

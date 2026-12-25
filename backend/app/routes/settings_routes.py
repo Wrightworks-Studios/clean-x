@@ -11,7 +11,7 @@ from ..config import Settings
 from ..crypto import CryptoManager
 from ..db import Database, utc_now_iso
 from ..digest import describe_digest_llm_config
-from ..digest_llm import normalize_provider, sanitize_api_key
+from ..digest_llm import normalize_provider, normalize_reasoning_effort, sanitize_api_key
 from ..filtering import FilterEngine
 from ..jev_client import JevAPIError, JevClient
 from ..models import UserPreferencesUpdate
@@ -153,6 +153,13 @@ def update_user_settings(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         fields.append("digest_llm_base_url = ?")
         values.append(clean_llm_base or None)
+
+    if "digest_llm_reasoning_effort" in updates and updates["digest_llm_reasoning_effort"] is not None:
+        clean_effort = normalize_reasoning_effort(updates["digest_llm_reasoning_effort"])
+        if not clean_effort:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid reasoning_effort value.")
+        fields.append("digest_llm_reasoning_effort = ?")
+        values.append(clean_effort)
 
     if fields:
         fields.append("updated_at = ?")

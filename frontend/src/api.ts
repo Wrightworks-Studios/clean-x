@@ -5,6 +5,8 @@ import type {
   CuratedTweet,
   DigestLLMSettingsInfo,
   DigestProfile,
+  DigestProfileReasoningEffort,
+  DigestReasoningEffort,
   DigestResponse,
   FeedMeta,
   FeedType,
@@ -62,6 +64,7 @@ export interface AdminDigestLLMSettingsResponse {
   provider: string;
   model: string;
   base_url: string;
+  reasoning_effort: DigestReasoningEffort;
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -278,6 +281,7 @@ export const api = {
     feed_sources?: DigestProfile["feed_sources"];
     exclude_filtered?: boolean;
     max_posts?: number;
+    reasoning_effort?: DigestProfileReasoningEffort;
   }) =>
     apiFetch<{ profile: DigestProfile; profiles: DigestProfile[] }>("/api/digest/profiles", {
       method: "POST",
@@ -293,6 +297,7 @@ export const api = {
       feed_sources: DigestProfile["feed_sources"];
       exclude_filtered: boolean;
       max_posts: number;
+      reasoning_effort: DigestProfileReasoningEffort;
       sort_order: number;
     }>
   ) =>
@@ -383,6 +388,7 @@ export const api = {
     clear_api_key?: boolean;
     model?: string;
     base_url?: string;
+    reasoning_effort?: DigestReasoningEffort;
   }) =>
     apiFetch<AdminDigestLLMSettingsResponse>("/api/admin/digest-llm", {
       method: "PUT",

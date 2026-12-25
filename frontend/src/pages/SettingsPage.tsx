@@ -18,11 +18,20 @@ import type {
   ApiTokenInfo,
   DigestLLMProvider,
   DigestLLMSettingsInfo,
+  DigestReasoningEffort,
   HouseholdUser,
   InviteRecord,
   UsageStats,
   UserPublic,
 } from "../types";
+import {
+  baseUrlPlaceholderForProvider,
+  formatReasoningEffortLabel,
+  isKnownDefaultBaseUrl,
+  isKnownDefaultModel,
+  modelPlaceholderForProvider,
+  REASONING_LEVEL_OPTIONS,
+} from "../utils/digestLlm";
 
 interface SettingsPageProps {
   user: UserPublic;
@@ -33,6 +42,7 @@ interface SettingsPageProps {
   isStandalone: boolean;
   isIos: boolean;
   onInstallApp: () => Promise<boolean>;
+  initialTab?: SettingsTab;
 }
 
 type SettingsTab = "x" | "jev" | "account" | "admin";
@@ -46,8 +56,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   isStandalone,
   isIos,
   onInstallApp,
+  initialTab = "x",
 }) => {
-  const [tab, setTab] = useState<SettingsTab>("x");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,6 +90,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [personalLlmKey, setPersonalLlmKey] = useState("");
   const [personalLlmModel, setPersonalLlmModel] = useState(user.digest_llm_model || "");
   const [personalLlmBaseUrl, setPersonalLlmBaseUrl] = useState(user.digest_llm_base_url || "");
+  const [personalLlmReasoning, setPersonalLlmReasoning] = useState<DigestReasoningEffort>(
+    (user.digest_llm_reasoning_effort as DigestReasoningEffort) || "default"
+  );
   const [savingPersonalLlm, setSavingPersonalLlm] = useState(false);
 
   // API Tokens & password
@@ -106,6 +120,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [adminLlmKey, setAdminLlmKey] = useState("");
   const [adminLlmModel, setAdminLlmModel] = useState("");
   const [adminLlmBaseUrl, setAdminLlmBaseUrl] = useState("");
+  const [adminLlmReasoning, setAdminLlmReasoning] = useState<DigestReasoningEffort>("default");
   const [adminLlmConfigured, setAdminLlmConfigured] = useState(false);
   const [adminLlmHasDbKey, setAdminLlmHasDbKey] = useState(false);
   const [adminLlmHasEnvKey, setAdminLlmHasEnvKey] = useState(false);
@@ -122,6 +137,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setPersonalLlmProvider(((s.digest_llm?.personal_provider || "") as DigestLLMProvider) || "");
       setPersonalLlmModel(s.digest_llm?.personal_model || "");
       setPersonalLlmBaseUrl(s.digest_llm?.personal_base_url || "");
+      setPersonalLlmReasoning(
+        (s.digest_llm?.personal_reasoning_effort ||
+          s.user.digest_llm_reasoning_effort ||
+          "default") as DigestReasoningEffort
+      );
       setAutoRefreshMin(s.user.auto_refresh_minutes || 0);
       setTokens(t.tokens);
       onJevConfiguredChange?.(s.jev.configured);
@@ -150,6 +170,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setAdminLlmProvider(((lRes.provider || "openai") as DigestLLMProvider) || "openai");
       setAdminLlmModel(lRes.model || "");
       setAdminLlmBaseUrl(lRes.base_url || "");
+      setAdminLlmReasoning((lRes.reasoning_effort || "default") as DigestReasoningEffort);
       setAdminLlmConfigured(lRes.configured);
       setAdminLlmHasDbKey(lRes.has_db_api_key);
       setAdminLlmHasEnvKey(lRes.has_env_api_key);
@@ -258,6 +279,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const handlePersonalProviderChange = (nextProvider: DigestLLMProvider) => {
+    setPersonalLlmProvider(nextProvider);
+    if (isKnownDefaultModel(personalLlmModel)) setPersonalLlmModel("");
+    if (isKnownDefaultBaseUrl(personalLlmBaseUrl)) setPersonalLlmBaseUrl("");
+  };
+
+  const handleAdminProviderChange = (nextProvider: DigestLLMProvider) => {
+    setAdminLlmProvider(nextProvider);
+    if (isKnownDefaultModel(adminLlmModel)) setAdminLlmModel("");
+    if (isKnownDefaultBaseUrl(adminLlmBaseUrl)) setAdminLlmBaseUrl("");
+  };
+
   const handleSavePersonalLlm = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingPersonalLlm(true);
@@ -268,6 +301,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         digest_llm_provider: personalLlmProvider,
         digest_llm_model: personalLlmModel.trim(),
         digest_llm_base_url: personalLlmBaseUrl.trim(),
+        digest_llm_reasoning_effort: personalLlmReasoning,
       };
       if (personalLlmKey.trim()) payload.digest_llm_api_key = personalLlmKey.trim();
       const res = await api.updateSettings(payload);
@@ -276,6 +310,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setPersonalLlmProvider(((res.digest_llm?.personal_provider || "") as DigestLLMProvider) || "");
       setPersonalLlmModel(res.digest_llm?.personal_model || "");
       setPersonalLlmBaseUrl(res.digest_llm?.personal_base_url || "");
+      setPersonalLlmReasoning(
+        (res.digest_llm?.personal_reasoning_effort ||
+          res.user.digest_llm_reasoning_effort ||
+          "default") as DigestReasoningEffort
+      );
       setPersonalLlmKey("");
       setNotice("Personal AI Digest LLM settings saved.");
     } catch (err) {
@@ -313,11 +352,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         api_key: adminLlmKey.trim() || undefined,
         model: adminLlmModel.trim(),
         base_url: adminLlmBaseUrl.trim(),
+        reasoning_effort: adminLlmReasoning,
       });
       setAdminLlmKey("");
       setAdminLlmProvider(((lRes.provider || "openai") as DigestLLMProvider) || "openai");
       setAdminLlmModel(lRes.model || "");
       setAdminLlmBaseUrl(lRes.base_url || "");
+      setAdminLlmReasoning((lRes.reasoning_effort || "default") as DigestReasoningEffort);
       setAdminLlmConfigured(lRes.configured);
       setAdminLlmHasDbKey(lRes.has_db_api_key);
       setAdminLlmHasEnvKey(lRes.has_env_api_key);
@@ -835,39 +876,46 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             {/* Personal AI Digest Provider (BYO LLM) */}
             <form onSubmit={handleSavePersonalLlm} className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold xc-text flex items-center gap-1.5">
                   <Wand2 className="w-4 h-4 text-[#1d9bf0]" />
                   AI Digest LLM (Personal Override)
                 </h3>
                 <span className={`text-xs font-bold ${digestLlmInfo?.configured ? "text-emerald-400" : "text-amber-400"}`}>
                   {digestLlmInfo?.configured
-                    ? `${digestLlmInfo.effective_provider} · ${digestLlmInfo.effective_model}`
+                    ? `${digestLlmInfo.effective_provider} · ${digestLlmInfo.effective_model} · Reasoning: ${formatReasoningEffortLabel(digestLlmInfo.effective_reasoning_effort)}`
                     : "Not configured"}
                 </span>
               </div>
               <p className="text-xs xc-muted">
                 {digestLlmInfo?.has_household_key
-                  ? "Your household has a shared AI Digest LLM configured. Set a personal provider/key here only if you want your own billing or model."
-                  : "Bring your own OpenAI-compatible (OpenAI, OpenRouter, Groq, Together, Ollama), Anthropic, or Google Gemini API key to generate customizable AI briefings on the Digest tab."}
+                  ? "Your household has a shared AI Digest LLM configured. Set a personal provider/key here only if you want your own billing or model (you can always adjust your Reasoning Level safely even when using the household key)."
+                  : "Bring your own OpenAI-compatible (OpenAI, OpenRouter, Groq, Together, Ollama), DeepSeek, Anthropic, or Google Gemini API key to generate customizable AI briefings on the Digest tab."}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold xc-muted mb-1">Provider</label>
+                  <label htmlFor="personal-llm-provider" className="block text-xs font-semibold xc-muted mb-1">
+                    Provider
+                  </label>
                   <select
+                    id="personal-llm-provider"
                     value={personalLlmProvider}
-                    onChange={(e) => setPersonalLlmProvider(e.target.value as DigestLLMProvider)}
+                    onChange={(e) => handlePersonalProviderChange(e.target.value as DigestLLMProvider)}
                     className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text"
                   >
                     <option value="">Inherit household ({digestLlmInfo?.household_provider || "none"})</option>
                     <option value="openai">OpenAI / OpenAI-Compatible</option>
+                    <option value="deepseek">DeepSeek</option>
                     <option value="anthropic">Anthropic (Claude)</option>
                     <option value="gemini">Google Gemini</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold xc-muted mb-1">Personal API Key (Fernet-encrypted)</label>
+                  <label htmlFor="personal-llm-key" className="block text-xs font-semibold xc-muted mb-1">
+                    Personal API Key (Fernet-encrypted)
+                  </label>
                   <input
+                    id="personal-llm-key"
                     type="password"
                     value={personalLlmKey}
                     onChange={(e) => setPersonalLlmKey(e.target.value)}
@@ -876,32 +924,65 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold xc-muted mb-1">Model (optional)</label>
+                  <label htmlFor="personal-llm-model" className="block text-xs font-semibold xc-muted mb-1">
+                    Model (optional)
+                  </label>
                   <input
+                    id="personal-llm-model"
                     type="text"
                     value={personalLlmModel}
                     onChange={(e) => setPersonalLlmModel(e.target.value)}
-                    placeholder={
-                      personalLlmProvider === "anthropic"
-                        ? "claude-3-5-haiku-latest"
-                        : personalLlmProvider === "gemini"
-                          ? "gemini-2.5-flash"
-                          : "gpt-4o-mini"
-                    }
+                    placeholder={modelPlaceholderForProvider(
+                      personalLlmProvider || digestLlmInfo?.household_provider
+                    )}
                     className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text font-mono"
                   />
+                  {(personalLlmProvider === "deepseek" ||
+                    (!personalLlmProvider && digestLlmInfo?.household_provider === "deepseek")) && (
+                    <p className="text-[11px] xc-muted mt-1 leading-snug">
+                      Use <code className="xc-text">deepseek-flash</code> for fast, low-cost digests or{" "}
+                      <code className="xc-text">deepseek-v4-pro</code> for flagship reasoning (legacy{" "}
+                      <code className="xc-text">deepseek-chat</code>/<code className="xc-text">deepseek-reasoner</code>{" "}
+                      were retired).
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold xc-muted mb-1">
-                    Custom Base URL (OpenRouter, Groq, Ollama…)
+                  <label htmlFor="personal-llm-base-url" className="block text-xs font-semibold xc-muted mb-1">
+                    Custom Base URL (DeepSeek, OpenRouter, Groq, Ollama…)
                   </label>
                   <input
+                    id="personal-llm-base-url"
                     type="text"
                     value={personalLlmBaseUrl}
                     onChange={(e) => setPersonalLlmBaseUrl(e.target.value)}
-                    placeholder="https://api.openai.com/v1"
+                    placeholder={baseUrlPlaceholderForProvider(
+                      personalLlmProvider || digestLlmInfo?.household_provider
+                    )}
                     className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text font-mono"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="personal-llm-reasoning" className="block text-xs font-semibold xc-muted mb-1">
+                    Reasoning Level
+                  </label>
+                  <select
+                    id="personal-llm-reasoning"
+                    value={personalLlmReasoning}
+                    onChange={(e) => setPersonalLlmReasoning(e.target.value as DigestReasoningEffort)}
+                    className="w-full sm:max-w-xs px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text"
+                  >
+                    {REASONING_LEVEL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] xc-muted mt-1">
+                    {!digestLlmInfo?.has_personal_key && digestLlmInfo?.has_household_key
+                      ? `When set to Auto (Model default), inherits household default (${formatReasoningEffortLabel(digestLlmInfo.household_reasoning_effort)}). Pick any level to override safely without changing the household API key.`
+                      : "Controls provider-native reasoning/thinking depth (DeepSeek thinking & reasoning_effort, OpenAI reasoning_effort, Anthropic/Gemini thinking budgets). Can also be overridden per Digest profile."}
+                  </p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1213,24 +1294,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </span>
               </div>
               <p className="text-xs xc-muted">
-                Default LLM provider for household AI-generated digests (OpenAI-compatible, Anthropic, or Google Gemini). Keys are encrypted at rest with Fernet and never returned to the browser.
+                Default LLM provider for household AI-generated digests (OpenAI-compatible, DeepSeek, Anthropic, or Google Gemini). Keys are encrypted at rest with Fernet and never returned to the browser.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold xc-muted mb-1">Provider</label>
+                  <label htmlFor="admin-llm-provider" className="block text-[11px] font-semibold xc-muted mb-1">
+                    Provider
+                  </label>
                   <select
+                    id="admin-llm-provider"
                     value={adminLlmProvider}
-                    onChange={(e) => setAdminLlmProvider(e.target.value as DigestLLMProvider)}
+                    onChange={(e) => handleAdminProviderChange(e.target.value as DigestLLMProvider)}
                     className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-xs xc-text"
                   >
                     <option value="openai">OpenAI / OpenAI-Compatible</option>
+                    <option value="deepseek">DeepSeek</option>
                     <option value="anthropic">Anthropic (Claude)</option>
                     <option value="gemini">Google Gemini</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold xc-muted mb-1">Shared LLM API Key</label>
+                  <label htmlFor="admin-llm-key" className="block text-[11px] font-semibold xc-muted mb-1">
+                    Shared LLM API Key
+                  </label>
                   <input
+                    id="admin-llm-key"
                     type="password"
                     value={adminLlmKey}
                     onChange={(e) => setAdminLlmKey(e.target.value)}
@@ -1245,32 +1333,58 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold xc-muted mb-1">Model</label>
+                  <label htmlFor="admin-llm-model" className="block text-[11px] font-semibold xc-muted mb-1">
+                    Model
+                  </label>
                   <input
+                    id="admin-llm-model"
                     type="text"
                     value={adminLlmModel}
                     onChange={(e) => setAdminLlmModel(e.target.value)}
-                    placeholder={
-                      adminLlmProvider === "anthropic"
-                        ? "claude-3-5-haiku-latest"
-                        : adminLlmProvider === "gemini"
-                          ? "gemini-2.5-flash"
-                          : "gpt-4o-mini"
-                    }
+                    placeholder={modelPlaceholderForProvider(adminLlmProvider)}
                     className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-xs xc-text font-mono"
                   />
+                  {adminLlmProvider === "deepseek" && (
+                    <p className="text-[11px] xc-muted mt-1 leading-snug">
+                      Use <code className="xc-text">deepseek-flash</code> for fast, low-cost digests or{" "}
+                      <code className="xc-text">deepseek-v4-pro</code> for flagship reasoning (legacy{" "}
+                      <code className="xc-text">deepseek-chat</code>/<code className="xc-text">deepseek-reasoner</code>{" "}
+                      were retired).
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold xc-muted mb-1">
-                    Base URL (OpenRouter / Groq / Ollama)
+                  <label htmlFor="admin-llm-base-url" className="block text-[11px] font-semibold xc-muted mb-1">
+                    Base URL (DeepSeek / OpenRouter / Groq / Ollama)
                   </label>
                   <input
+                    id="admin-llm-base-url"
                     type="text"
                     value={adminLlmBaseUrl}
                     onChange={(e) => setAdminLlmBaseUrl(e.target.value)}
-                    placeholder="https://api.openai.com/v1"
+                    placeholder={baseUrlPlaceholderForProvider(adminLlmProvider)}
                     className="w-full px-3 py-2 rounded-xl xc-bg border xc-border text-xs xc-text font-mono"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="admin-llm-reasoning" className="block text-[11px] font-semibold xc-muted mb-1">
+                    Reasoning Level (Household Default)
+                  </label>
+                  <select
+                    id="admin-llm-reasoning"
+                    value={adminLlmReasoning}
+                    onChange={(e) => setAdminLlmReasoning(e.target.value as DigestReasoningEffort)}
+                    className="w-full sm:max-w-xs px-3 py-2 rounded-xl xc-bg border xc-border text-xs xc-text"
+                  >
+                    {REASONING_LEVEL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] xc-muted mt-1">
+                    Default reasoning depth for all household members (members can override personally or per Digest profile).
+                  </p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2">

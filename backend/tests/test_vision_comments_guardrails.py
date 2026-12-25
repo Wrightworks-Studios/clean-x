@@ -94,16 +94,17 @@ def test_v1_to_v2_sqlite_migration_preserves_existing_data(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    # Initializing Database runs migrations 2, 3, and 4 automatically
+    # Initializing Database runs migrations 2, 3, 4, and 5 automatically
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions == [1, 2, 3, 4]
+    assert versions == [1, 2, 3, 4, 5]
 
     user_row = db.fetch_one("SELECT * FROM users WHERE id = 'u1'")
     assert user_row is not None
     assert user_row["filter_comments"] == 1
     assert user_row["infinite_scroll"] == 1
     assert user_row["digest_llm_api_key_enc"] is None
+    assert user_row["digest_llm_reasoning_effort"] == "default"
 
     # Verify new digest & per-user tweet visibility tables exist
     assert db.fetch_all("SELECT * FROM user_digest_settings") == []

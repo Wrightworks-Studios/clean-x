@@ -25,6 +25,7 @@ export interface UserPublic {
   digest_llm_provider?: string | null;
   digest_llm_model?: string | null;
   digest_llm_base_url?: string | null;
+  digest_llm_reasoning_effort?: DigestReasoningEffort | null;
   filter_promoted: boolean;
   excluded_langs: string[];
   muted_handles: string[];
@@ -234,7 +235,9 @@ export interface DigestResponse {
   topics: Record<string, CuratedTweet[]>;
 }
 
-export type DigestLLMProvider = "" | "openai" | "anthropic" | "gemini";
+export type DigestLLMProvider = "" | "openai" | "deepseek" | "anthropic" | "gemini";
+export type DigestReasoningEffort = "default" | "none" | "low" | "medium" | "high" | "max";
+export type DigestProfileReasoningEffort = "inherit" | DigestReasoningEffort;
 export type DigestStyle = "brief" | "executive" | "detailed";
 export type DigestFeedSource = "both" | "for-you" | "following";
 
@@ -245,12 +248,15 @@ export interface DigestLLMSettingsInfo {
   effective_provider: string | null;
   effective_model: string | null;
   effective_base_url: string | null;
+  effective_reasoning_effort?: DigestReasoningEffort;
   household_provider: string | null;
   household_model: string | null;
   household_base_url: string | null;
+  household_reasoning_effort?: DigestReasoningEffort;
   personal_provider: string | null;
   personal_model: string | null;
   personal_base_url: string | null;
+  personal_reasoning_effort?: DigestReasoningEffort;
 }
 
 export interface DigestProfile {
@@ -262,6 +268,7 @@ export interface DigestProfile {
   feed_sources: DigestFeedSource;
   exclude_filtered: boolean;
   max_posts: number;
+  reasoning_effort?: DigestProfileReasoningEffort;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -276,6 +283,7 @@ export interface UserDigestSettings {
   feed_sources: DigestFeedSource;
   exclude_filtered: boolean;
   max_posts: number;
+  reasoning_effort?: DigestProfileReasoningEffort;
   updated_at: string | null;
 }
 
@@ -299,6 +307,7 @@ export interface GeneratedAiDigest {
   profile_name: string;
   provider: string;
   model: string;
+  reasoning_effort?: DigestReasoningEffort;
   prompt_summary: string;
   markdown: string;
   post_count: number;

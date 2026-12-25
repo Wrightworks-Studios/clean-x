@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request, Response, status
 
 from .config import Settings
 from .db import Database, utc_now_iso
+from .digest_llm import normalize_reasoning_effort
 from .models import UserPublic
 
 _ph = PasswordHasher()
@@ -201,6 +202,7 @@ def user_row_to_public(row: dict[str, Any]) -> UserPublic:
         digest_llm_provider=row.get("digest_llm_provider"),
         digest_llm_model=row.get("digest_llm_model"),
         digest_llm_base_url=row.get("digest_llm_base_url"),
+        digest_llm_reasoning_effort=normalize_reasoning_effort(row.get("digest_llm_reasoning_effort")) or "default",
         filter_promoted=bool(row.get("filter_promoted", 1)),
         excluded_langs=_parse_json_list(row.get("excluded_langs_json")),
         muted_handles=_parse_json_list(row.get("muted_handles_json")),

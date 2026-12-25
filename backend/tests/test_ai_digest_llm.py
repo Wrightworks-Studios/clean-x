@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
+from app import url_safety
 from app.config import load_settings
+from app.db import MIGRATIONS, Database
 from app.digest import MAX_DIGEST_TWEET_CHARS, resolve_digest_llm_config
+from app.digest_llm import DigestLLMClient, DigestLLMError
 from app.filtering import DIGEST_SIGNAL_HASH, DIGEST_TOPIC_HASH
 from conftest import make_sample_tweet, setup_admin
+
+
+def _stub_public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(url_safety, "resolve_host_ips", lambda hostname, port: ["93.184.216.34"])
 
 
 def test_env_digest_llm_inheritance_requires_explicit_provider(monkeypatch):
@@ -21,17 +31,33 @@ def test_env_digest_llm_inheritance_requires_explicit_provider(monkeypatch):
         "DIGEST_LLM_API_KEY",
         "DIGEST_LLM_MODEL",
         "DIGEST_LLM_BASE_URL",
+        "DIGEST_LLM_REASONING_EFFORT",
         "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
     ):
         monkeypatch.delenv(k, raising=False)
 
-    # Without DIGEST_LLM_PROVIDER, ambient OPENAI_API_KEY must NOT be silently inherited
+    # Without DIGEST_LLM_PROVIDER, ambient OPENAI_API_KEY & DEEPSEEK_API_KEY must NOT be silently inherited
     monkeypatch.setenv("OPENAI_API_KEY", "sk-ambient-openai")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ambient-deepseek")
     cfg_unset = load_settings()
     assert cfg_unset.digest_llm_provider == ""
     assert cfg_unset.digest_llm_api_key == ""
+    assert cfg_unset.digest_llm_reasoning_effort == "default"
+
+    # With DIGEST_LLM_PROVIDER=deepseek, inherit DEEPSEEK_API_KEY
+    monkeypatch.setenv("DIGEST_LLM_PROVIDER", "deepseek")
+    monkeypatch.setenv("DIGEST_LLM_REASONING_EFFORT", "high")
+    cfg_ds = load_settings()
+    assert cfg_ds.digest_llm_provider == "deepseek"
+    assert cfg_ds.digest_llm_api_key == "sk-ambient-deepseek"
+    assert cfg_ds.digest_llm_reasoning_effort == "high"
+
+    # Invalid DIGEST_LLM_REASONING_EFFORT falls back safely to "default"
+    monkeypatch.setenv("DIGEST_LLM_REASONING_EFFORT", "turbo-invalid")
+    assert load_settings().digest_llm_reasoning_effort == "default"
 
     # With DIGEST_LLM_PROVIDER=anthropic, inherit ANTHROPIC_API_KEY (not OPENAI_API_KEY)
     monkeypatch.setenv("DIGEST_LLM_PROVIDER", "anthropic")
@@ -478,4 +504,499 @@ def test_multiple_named_digest_profiles_crud_generation_and_history_isolation(ap
     del_res = alice_client.delete(f"/api/digest/profiles/{homelab_prof['id']}")
     assert del_res.status_code == 200
     assert [p["id"] for p in del_res.json()["profiles"]] == [default_prof["id"]]
+
+
+def test_schema_migration_v4_to_v5_preserves_existing_data(tmp_path: Path):
+    """Upgrading an existing v4 SQLite DB to v5 preserves all users, profiles, and digests with safe defaults."""
+    db_path = tmp_path / "legacy_v4.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    for version, sql in MIGRATIONS:
+        if version <= 4:
+            conn.executescript(sql)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (version, "2026-12-24T00:00:00Z"),
+            )
+
+    conn.execute(
+        """
+        INSERT INTO users (id, username, display_name, role, created_at, updated_at)
+        VALUES ('u-v4', 'alice', 'Alice', 'admin', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO digest_profiles (
+            id, user_id, name, custom_instructions, style, window_hours,
+            feed_sources, exclude_filtered, max_posts, sort_order, created_at, updated_at
+        ) VALUES (
+            'p-v4', 'u-v4', 'Morning Brief', 'Summarize AI news.', 'brief', 24,
+            'both', 1, 30, 0, '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z'
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO user_digests (
+            id, user_id, profile_id, profile_name, provider, model, prompt_summary,
+            markdown, post_count, supporting_tweets_json, created_at
+        ) VALUES (
+            'd-v4', 'u-v4', 'p-v4', 'Morning Brief', 'openai', 'gpt-4o-mini', 'Summary',
+            '## Existing Digest', 12, '[]', '2026-12-24T01:00:00Z'
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    # Opening Database triggers migration v4 -> v5 automatically
+    db = Database(db_path)
+    versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version ASC")]
+    assert versions == [1, 2, 3, 4, 5]
+
+    user_row = db.fetch_one("SELECT * FROM users WHERE id = 'u-v4'")
+    assert user_row is not None
+    assert user_row["username"] == "alice"
+    assert user_row["digest_llm_reasoning_effort"] == "default"
+
+    profile_row = db.fetch_one("SELECT * FROM digest_profiles WHERE id = 'p-v4'")
+    assert profile_row is not None
+    assert profile_row["name"] == "Morning Brief"
+    assert profile_row["reasoning_effort"] == "inherit"
+
+    digest_row = db.fetch_one("SELECT * FROM user_digests WHERE id = 'd-v4'")
+    assert digest_row is not None
+    assert digest_row["markdown"] == "## Existing Digest"
+    assert digest_row["reasoning_effort"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_deepseek_native_provider_and_auto_detection_payloads_and_cot_isolation(monkeypatch):
+    """Verify DeepSeek default endpoint/model, all reasoning_effort payloads, reasoning_content stripping, and openai+api.deepseek.com auto-detection."""
+    _stub_public_dns(monkeypatch)
+    captured: list[dict[str, Any]] = []
+    mode: dict[str, Any] = {"empty_content_with_cot": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append({"url": str(request.url), "headers": dict(request.headers), "body": body})
+        if mode["empty_content_with_cot"]:
+            return httpx.Response(
+                200,
+                json={
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "finish_reason": "length",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "reasoning_content": "Internal chain-of-thought that used up all tokens...",
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 300, "completion_tokens": 4096},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "## DeepSeek Briefing\n- Clean synthesized point [1].",
+                            "reasoning_content": "PRIVATE_COT_MUST_NEVER_LEAK",
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 410, "completion_tokens": 210},
+            },
+        )
+
+    client = DigestLLMClient(http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    # 1) default -> omits thinking & reasoning_effort, uses default https://api.deepseek.com/v1 & deepseek-flash
+    res_def = await client.generate_markdown(
+        provider="deepseek",
+        api_key="sk-ds-test",
+        model="",
+        system_prompt="sys",
+        user_prompt="usr",
+        max_tokens=1600,
+        reasoning_effort="default",
+    )
+    assert res_def.provider == "deepseek"
+    assert res_def.model == "deepseek-flash"
+    assert res_def.reasoning_effort == "default"
+    assert "PRIVATE_COT_MUST_NEVER_LEAK" not in res_def.markdown
+    assert res_def.markdown == "## DeepSeek Briefing\n- Clean synthesized point [1]."
+    call_def = captured[-1]
+    assert call_def["url"] == "https://api.deepseek.com/v1/chat/completions"
+    assert call_def["headers"]["authorization"] == "Bearer sk-ds-test"
+    assert call_def["body"]["model"] == "deepseek-flash"
+    assert call_def["body"]["temperature"] == 0.3
+    assert call_def["body"]["max_tokens"] == 1600
+    assert "thinking" not in call_def["body"]
+    assert "reasoning_effort" not in call_def["body"]
+
+    # 2) none -> thinking disabled, omits reasoning_effort, keeps temperature
+    await client.generate_markdown(
+        provider="deepseek",
+        api_key="sk-ds-test",
+        model="deepseek-flash",
+        system_prompt="sys",
+        user_prompt="usr",
+        max_tokens=1600,
+        reasoning_effort="none",
+    )
+    body_none = captured[-1]["body"]
+    assert body_none["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in body_none
+    assert body_none["temperature"] == 0.3
+    assert body_none["max_tokens"] == 1600
+
+    # 3) low / medium / high / max -> thinking enabled + reasoning_effort + omit temperature + raised max_tokens
+    expected_caps = {"low": 4096, "medium": 4096, "high": 6144, "max": 8192}
+    for level, expected_max in expected_caps.items():
+        res = await client.generate_markdown(
+            provider="deepseek",
+            api_key="sk-ds-test",
+            model="deepseek-v4-pro",
+            system_prompt="sys",
+            user_prompt="usr",
+            max_tokens=1600,
+            reasoning_effort=level,
+        )
+        assert res.provider == "deepseek"
+        assert res.model == "deepseek-v4-pro"
+        assert res.reasoning_effort == level
+        assert "PRIVATE_COT_MUST_NEVER_LEAK" not in res.markdown
+        b = captured[-1]["body"]
+        assert b["thinking"] == {"type": "enabled"}
+        assert b["reasoning_effort"] == level
+        assert "temperature" not in b
+        assert b["max_tokens"] == expected_max
+
+    # 4) Auto-detect DeepSeek when provider="openai" targets https://api.deepseek.com/v1
+    res_auto = await client.generate_markdown(
+        provider="openai",
+        api_key="sk-ds-test",
+        model="deepseek-v4-pro",
+        base_url="https://api.deepseek.com/v1",
+        system_prompt="sys",
+        user_prompt="usr",
+        max_tokens=1600,
+        reasoning_effort="high",
+    )
+    assert res_auto.provider == "openai"
+    assert res_auto.reasoning_effort == "high"
+    b_auto = captured[-1]["body"]
+    assert b_auto["thinking"] == {"type": "enabled"}
+    assert b_auto["reasoning_effort"] == "high"
+    assert "temperature" not in b_auto
+    assert b_auto["max_tokens"] == 6144
+
+    # 5) Empty content when reasoning exhausted max_tokens returns clear error
+    mode["empty_content_with_cot"] = True
+    with pytest.raises(DigestLLMError) as exc_empty:
+        await client.generate_markdown(
+            provider="deepseek",
+            api_key="sk-ds-test",
+            model="deepseek-v4-pro",
+            system_prompt="sys",
+            user_prompt="usr",
+            max_tokens=1600,
+            reasoning_effort="max",
+        )
+    assert exc_empty.value.status_code == 502
+    assert "max_tokens" in str(exc_empty.value).lower()
+    assert "reasoning" in str(exc_empty.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_openai_anthropic_gemini_reasoning_effort_payloads_and_thought_filtering(monkeypatch):
+    """Verify exact reasoning payload mapping and thought-block filtering across OpenAI, Anthropic, and Gemini."""
+    _stub_public_dns(monkeypatch)
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append({"url": url, "body": body})
+        if url.endswith("/chat/completions"):
+            return httpx.Response(
+                200,
+                json={
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "## OpenAI Clean Digest",
+                                "reasoning_content": "OPENAI_HIDDEN_COT",
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+                },
+            )
+        if url.endswith("/v1/messages"):
+            return httpx.Response(
+                200,
+                json={
+                    "model": body["model"],
+                    "content": [
+                        {"type": "thinking", "thinking": "ANTHROPIC_INTERNAL_THOUGHT_DO_NOT_LEAK"},
+                        {"type": "text", "text": "## Anthropic Clean Digest"},
+                    ],
+                    "usage": {"input_tokens": 100, "output_tokens": 50},
+                },
+            )
+        if ":generateContent" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "modelVersion": "gemini-2.5-flash",
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "GEMINI_INTERNAL_THOUGHT_DO_NOT_LEAK", "thought": True},
+                                    {"text": "## Gemini Clean Digest"},
+                                ]
+                            }
+                        }
+                    ],
+                    "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 50},
+                },
+            )
+        return httpx.Response(404)
+
+    client = DigestLLMClient(http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    # --- OpenAI (official api.openai.com & OpenRouter) ---
+    await client.generate_markdown(
+        provider="openai", api_key="sk-oa", model="o4-mini", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort="default"
+    )
+    assert "reasoning_effort" not in captured[-1]["body"]
+    assert captured[-1]["body"]["temperature"] == 0.3
+    assert captured[-1]["body"]["max_tokens"] == 1600
+
+    await client.generate_markdown(
+        provider="openai", api_key="sk-oa", model="gpt-5.1", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort="none"
+    )
+    assert captured[-1]["body"]["reasoning_effort"] == "none"
+    assert captured[-1]["body"]["temperature"] == 0.3
+    assert captured[-1]["body"]["max_completion_tokens"] == 1600
+
+    for lvl, expected_wire, expected_cap in [
+        ("low", "low", 4096),
+        ("medium", "medium", 4096),
+        ("high", "high", 6144),
+        ("max", "high", 8192),
+    ]:
+        res_oa = await client.generate_markdown(
+            provider="openai", api_key="sk-oa", model="o4-mini", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort=lvl
+        )
+        assert res_oa.markdown == "## OpenAI Clean Digest"
+        assert "OPENAI_HIDDEN_COT" not in res_oa.markdown
+        b = captured[-1]["body"]
+        assert b["reasoning_effort"] == expected_wire
+        assert "temperature" not in b
+        assert b["max_completion_tokens"] == expected_cap
+        assert "max_tokens" not in b
+
+    # OpenRouter / compatible endpoint uses bumped max_tokens
+    await client.generate_markdown(
+        provider="openai",
+        api_key="sk-or",
+        model="openai/o4-mini",
+        base_url="https://openrouter.ai/api/v1",
+        system_prompt="s",
+        user_prompt="u",
+        max_tokens=1600,
+        reasoning_effort="max",
+    )
+    assert captured[-1]["body"]["reasoning_effort"] == "high"
+    assert "temperature" not in captured[-1]["body"]
+    assert captured[-1]["body"]["max_tokens"] == 8192
+
+    # --- Anthropic ---
+    for lvl in ("default", "none"):
+        res_ant = await client.generate_markdown(
+            provider="anthropic", api_key="sk-ant", model="claude-sonnet-4-5", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort=lvl
+        )
+        assert res_ant.markdown == "## Anthropic Clean Digest"
+        assert "ANTHROPIC_INTERNAL_THOUGHT_DO_NOT_LEAK" not in res_ant.markdown
+        b = captured[-1]["body"]
+        assert "thinking" not in b
+        assert b["temperature"] == 0.3
+        assert b["max_tokens"] == 1600
+
+    for lvl, budget in [("low", 1024), ("medium", 2048), ("high", 4096), ("max", 8192)]:
+        res_ant = await client.generate_markdown(
+            provider="anthropic", api_key="sk-ant", model="claude-sonnet-4-5", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort=lvl
+        )
+        assert res_ant.markdown == "## Anthropic Clean Digest"
+        assert "ANTHROPIC_INTERNAL_THOUGHT_DO_NOT_LEAK" not in res_ant.markdown
+        b = captured[-1]["body"]
+        assert b["thinking"] == {"type": "enabled", "budget_tokens": budget}
+        assert "temperature" not in b
+        assert b["max_tokens"] >= budget + 2048
+
+    # --- Gemini ---
+    res_g_def = await client.generate_markdown(
+        provider="gemini", api_key="AIza-g", model="gemini-2.5-flash", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort="default"
+    )
+    assert res_g_def.markdown == "## Gemini Clean Digest"
+    assert "GEMINI_INTERNAL_THOUGHT_DO_NOT_LEAK" not in res_g_def.markdown
+    assert "thinkingConfig" not in captured[-1]["body"]["generationConfig"]
+
+    await client.generate_markdown(
+        provider="gemini", api_key="AIza-g", model="gemini-2.5-flash", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort="none"
+    )
+    assert captured[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    assert captured[-1]["body"]["generationConfig"]["maxOutputTokens"] == 1600
+
+    for lvl, budget in [("low", 1024), ("medium", 2048), ("high", 4096), ("max", 8192)]:
+        res_g = await client.generate_markdown(
+            provider="gemini", api_key="AIza-g", model="gemini-2.5-flash", system_prompt="s", user_prompt="u", max_tokens=1600, reasoning_effort=lvl
+        )
+        assert res_g.markdown == "## Gemini Clean Digest"
+        assert "GEMINI_INTERNAL_THOUGHT_DO_NOT_LEAK" not in res_g.markdown
+        gc = captured[-1]["body"]["generationConfig"]
+        assert gc["thinkingConfig"] == {"thinkingBudget": budget}
+        assert gc["maxOutputTokens"] >= budget + 2048
+
+
+def test_reasoning_effort_hierarchy_profile_overrides_and_strict_validation(app_factory, monkeypatch):
+    """Verify household -> personal -> per-profile -> one-off reasoning_effort precedence and strict allowlist validation."""
+    _stub_public_dns(monkeypatch)
+    seen_bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_bodies.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "choices": [{"message": {"content": "## Synthesized Digest\n- Item [1].", "reasoning_content": "hidden"}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+            },
+        )
+
+    app = app_factory(digest_llm_handler=handler)
+    admin_client = TestClient(app)
+    member_client = TestClient(app)
+
+    setup_admin(admin_client, username="alice", password="Password123!")
+    inv = admin_client.post("/api/admin/invites", json={"role": "member"}).json()["invite"]["code"]
+    member = member_client.post(
+        "/api/auth/register",
+        json={"invite_code": inv, "username": "bob", "password": "BobPassword123!"},
+    ).json()["user"]
+    app.state.twitter.cache_tweets(member["id"], "for-you", [make_sample_tweet("t1", "DeepSeek V4 benchmark update")])
+
+    # Strict validation rejects invalid reasoning_effort & provider values across all endpoints
+    assert admin_client.put("/api/admin/digest-llm", json={"reasoning_effort": "ultra"}).status_code == 422
+    assert admin_client.put("/api/admin/digest-llm", json={"reasoning_effort": "inherit"}).status_code == 422
+    assert admin_client.put("/api/admin/digest-llm", json={"provider": "unknown"}).status_code == 422
+    assert member_client.patch("/api/settings", json={"digest_llm_reasoning_effort": "ultra"}).status_code == 422
+    assert member_client.patch("/api/settings", json={"digest_llm_reasoning_effort": "inherit"}).status_code == 422
+    assert member_client.post("/api/digest/profiles", json={"name": "Bad", "reasoning_effort": "turbo"}).status_code == 422
+    assert member_client.put("/api/digest/settings", json={"reasoning_effort": "turbo"}).status_code == 422
+    assert member_client.post("/api/digest/generate", json={"reasoning_effort": "turbo"}).status_code == 422
+
+    # 1) Admin configures shared household DeepSeek provider with household reasoning_effort="medium"
+    hh_res = admin_client.put(
+        "/api/admin/digest-llm",
+        json={
+            "provider": "deepseek",
+            "api_key": "sk-hh-deepseek",
+            "model": "deepseek-flash",
+            "reasoning_effort": "medium",
+        },
+    )
+    assert hh_res.status_code == 200, hh_res.text
+    hh_data = hh_res.json()
+    assert hh_data["provider"] == "deepseek"
+    assert hh_data["model"] == "deepseek-flash"
+    assert hh_data["base_url"] == "https://api.deepseek.com/v1"
+    assert hh_data["reasoning_effort"] == "medium"
+
+    # Member inherits household reasoning_effort="medium" when personal is "default" and profile is "inherit"
+    m_set = member_client.get("/api/settings").json()["digest_llm"]
+    assert m_set["effective_provider"] == "deepseek"
+    assert m_set["effective_reasoning_effort"] == "medium"
+    assert m_set["household_reasoning_effort"] == "medium"
+    assert m_set["personal_reasoning_effort"] == "default"
+
+    g1 = member_client.post("/api/digest/generate")
+    assert g1.status_code == 200, g1.text
+    assert g1.json()["digest"]["provider"] == "deepseek"
+    assert g1.json()["digest"]["model"] == "deepseek-flash"
+    assert g1.json()["digest"]["reasoning_effort"] == "medium"
+    assert seen_bodies[-1]["thinking"] == {"type": "enabled"}
+    assert seen_bodies[-1]["reasoning_effort"] == "medium"
+    assert "temperature" not in seen_bodies[-1]
+
+    # 2) Member sets personal reasoning_effort="low" (safely allowed even while inheriting household key!)
+    p_res = member_client.patch("/api/settings", json={"digest_llm_reasoning_effort": "low"})
+    assert p_res.status_code == 200
+    assert p_res.json()["digest_llm"]["effective_reasoning_effort"] == "low"
+    assert p_res.json()["user"]["digest_llm_reasoning_effort"] == "low"
+
+    g2 = member_client.post("/api/digest/generate")
+    assert g2.status_code == 200
+    assert g2.json()["digest"]["reasoning_effort"] == "low"
+    assert seen_bodies[-1]["reasoning_effort"] == "low"
+
+    # 3) Per-profile overrides: quick morning at "none", deep weekly at "max"
+    quick_prof = member_client.post(
+        "/api/digest/profiles",
+        json={"name": "Quick Morning", "style": "brief", "reasoning_effort": "none"},
+    ).json()["profile"]
+    weekly_prof = member_client.post(
+        "/api/digest/profiles",
+        json={"name": "Deep Weekly", "style": "detailed", "reasoning_effort": "max"},
+    ).json()["profile"]
+    assert quick_prof["reasoning_effort"] == "none"
+    assert weekly_prof["reasoning_effort"] == "max"
+
+    # Invalid patch on profile rejected with 422
+    assert member_client.patch(
+        f"/api/digest/profiles/{quick_prof['id']}", json={"reasoning_effort": "nope"}
+    ).status_code == 422
+
+    g_quick = member_client.post("/api/digest/generate", json={"profile_id": quick_prof["id"]})
+    assert g_quick.status_code == 200
+    assert g_quick.json()["digest"]["reasoning_effort"] == "none"
+    assert seen_bodies[-1]["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in seen_bodies[-1]
+    assert seen_bodies[-1]["temperature"] == 0.3
+
+    g_weekly = member_client.post("/api/digest/generate", json={"profile_id": weekly_prof["id"]})
+    assert g_weekly.status_code == 200
+    assert g_weekly.json()["digest"]["reasoning_effort"] == "max"
+    assert seen_bodies[-1]["thinking"] == {"type": "enabled"}
+    assert seen_bodies[-1]["reasoning_effort"] == "max"
+    assert seen_bodies[-1]["max_tokens"] == 8192
+    assert "temperature" not in seen_bodies[-1]
+
+    # 4) One-off generate override supersedes profile setting
+    g_override = member_client.post(
+        "/api/digest/generate",
+        json={"profile_id": quick_prof["id"], "reasoning_effort": "high"},
+    )
+    assert g_override.status_code == 200
+    assert g_override.json()["digest"]["reasoning_effort"] == "high"
+    assert seen_bodies[-1]["reasoning_effort"] == "high"
+    assert seen_bodies[-1]["max_tokens"] == 6144
+
 

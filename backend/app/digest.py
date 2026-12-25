@@ -20,6 +20,7 @@ from .digest_llm import (
     default_base_url_for,
     default_model_for,
     normalize_provider,
+    normalize_reasoning_effort,
 )
 from .filtering import DEFAULT_THRESHOLD, FilterEngine
 
@@ -310,6 +311,7 @@ def _profile_row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
         "feed_sources": str(row.get("feed_sources") or "both"),
         "exclude_filtered": bool(row.get("exclude_filtered", 1)),
         "max_posts": max(5, min(MAX_DIGEST_POSTS_CAP, int(row.get("max_posts") or DEFAULT_DIGEST_MAX_POSTS))),
+        "reasoning_effort": normalize_reasoning_effort(row.get("reasoning_effort"), allow_inherit=True) or "inherit",
         "sort_order": int(row.get("sort_order") or 0),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -325,6 +327,7 @@ def _normalize_profile_fields(
     feed_sources: str | None = None,
     exclude_filtered: bool | None = None,
     max_posts: int | None = None,
+    reasoning_effort: str | None = None,
     fallback: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     base = fallback or {
@@ -335,6 +338,7 @@ def _normalize_profile_fields(
         "feed_sources": "both",
         "exclude_filtered": True,
         "max_posts": DEFAULT_DIGEST_MAX_POSTS,
+        "reasoning_effort": "inherit",
     }
     clean_name = (str(name).strip() if name is not None else str(base["name"])).strip() or DEFAULT_DIGEST_PROFILE_NAME
     clean_name = clean_name[:80]
@@ -366,6 +370,8 @@ def _normalize_profile_fields(
         5,
         min(MAX_DIGEST_POSTS_CAP, int(max_posts if max_posts is not None else base["max_posts"])),
     )
+    raw_effort = reasoning_effort if reasoning_effort is not None else base.get("reasoning_effort", "inherit")
+    clean_effort = normalize_reasoning_effort(raw_effort, allow_inherit=True) or "inherit"
 
     return {
         "name": clean_name,
@@ -375,6 +381,7 @@ def _normalize_profile_fields(
         "feed_sources": clean_feeds,
         "exclude_filtered": clean_excl,
         "max_posts": clean_max,
+        "reasoning_effort": clean_effort,
     }
 
 
@@ -412,8 +419,8 @@ def list_digest_profiles(db: Database, user_id: str) -> list[dict[str, Any]]:
             """
             INSERT INTO digest_profiles (
                 id, user_id, name, custom_instructions, style, window_hours,
-                feed_sources, exclude_filtered, max_posts, sort_order, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                feed_sources, exclude_filtered, max_posts, reasoning_effort, sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 profile_id,
@@ -425,6 +432,7 @@ def list_digest_profiles(db: Database, user_id: str) -> list[dict[str, Any]]:
                 fields["feed_sources"],
                 1 if fields["exclude_filtered"] else 0,
                 fields["max_posts"],
+                fields["reasoning_effort"],
                 now,
                 now,
             ),
@@ -453,6 +461,7 @@ def create_digest_profile(
     feed_sources: str = "both",
     exclude_filtered: bool = True,
     max_posts: int = DEFAULT_DIGEST_MAX_POSTS,
+    reasoning_effort: str = "inherit",
 ) -> dict[str, Any]:
     # Ensure default profile is seeded before adding additional custom profiles
     existing = list_digest_profiles(db, user_id)
@@ -465,6 +474,7 @@ def create_digest_profile(
         feed_sources=feed_sources,
         exclude_filtered=exclude_filtered,
         max_posts=max_posts,
+        reasoning_effort=reasoning_effort,
     )
     profile_id = str(uuid.uuid4())
     now = utc_now_iso()
@@ -473,8 +483,8 @@ def create_digest_profile(
             """
             INSERT INTO digest_profiles (
                 id, user_id, name, custom_instructions, style, window_hours,
-                feed_sources, exclude_filtered, max_posts, sort_order, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                feed_sources, exclude_filtered, max_posts, reasoning_effort, sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 profile_id,
@@ -486,6 +496,7 @@ def create_digest_profile(
                 fields["feed_sources"],
                 1 if fields["exclude_filtered"] else 0,
                 fields["max_posts"],
+                fields["reasoning_effort"],
                 next_order,
                 now,
                 now,
@@ -513,6 +524,7 @@ def update_digest_profile(
         feed_sources=updates.get("feed_sources"),
         exclude_filtered=updates.get("exclude_filtered"),
         max_posts=updates.get("max_posts"),
+        reasoning_effort=updates.get("reasoning_effort"),
         fallback=existing,
     )
     sort_order = (
@@ -526,7 +538,8 @@ def update_digest_profile(
             """
             UPDATE digest_profiles
             SET name = ?, custom_instructions = ?, style = ?, window_hours = ?,
-                feed_sources = ?, exclude_filtered = ?, max_posts = ?, sort_order = ?, updated_at = ?
+                feed_sources = ?, exclude_filtered = ?, max_posts = ?, reasoning_effort = ?,
+                sort_order = ?, updated_at = ?
             WHERE id = ? AND user_id = ?
             """,
             (
@@ -537,6 +550,7 @@ def update_digest_profile(
                 fields["feed_sources"],
                 1 if fields["exclude_filtered"] else 0,
                 fields["max_posts"],
+                fields["reasoning_effort"],
                 sort_order,
                 now,
                 profile_id,
@@ -573,6 +587,7 @@ def get_user_digest_settings(db: Database, user_id: str) -> dict[str, Any]:
         "feed_sources": primary["feed_sources"],
         "exclude_filtered": primary["exclude_filtered"],
         "max_posts": primary["max_posts"],
+        "reasoning_effort": primary["reasoning_effort"],
         "updated_at": primary["updated_at"],
     }
 
@@ -595,6 +610,7 @@ def save_user_digest_settings(
         "feed_sources": updated["feed_sources"],
         "exclude_filtered": updated["exclude_filtered"],
         "max_posts": updated["max_posts"],
+        "reasoning_effort": updated["reasoning_effort"],
         "updated_at": updated["updated_at"],
     }
 
@@ -605,12 +621,17 @@ def resolve_digest_llm_config(
     crypto: CryptoManager,
     user: dict[str, Any],
 ) -> dict[str, Any]:
-    """Resolve effective (provider, api_key, model, base_url) with personal -> household DB -> env fallback."""
+    """Resolve effective (provider, api_key, model, base_url, reasoning_effort) with personal -> household DB -> env fallback."""
     hh_provider = normalize_provider(db.get_setting("digest_llm_provider")) or normalize_provider(
         settings.digest_llm_provider
     )
     hh_model = (db.get_setting("digest_llm_model") or "").strip() or settings.digest_llm_model
     hh_base = (db.get_setting("digest_llm_base_url") or "").strip().rstrip("/") or settings.digest_llm_base_url
+    hh_reasoning = (
+        normalize_reasoning_effort(db.get_setting("digest_llm_reasoning_effort"))
+        or normalize_reasoning_effort(settings.digest_llm_reasoning_effort)
+        or "default"
+    )
     hh_key = ""
     hh_key_enc = db.get_setting("digest_llm_api_key_enc")
     if hh_key_enc:
@@ -630,6 +651,7 @@ def resolve_digest_llm_config(
     personal_provider = normalize_provider(user.get("digest_llm_provider"))
     personal_model = (user.get("digest_llm_model") or "").strip()
     personal_base = (user.get("digest_llm_base_url") or "").strip().rstrip("/")
+    personal_reasoning = normalize_reasoning_effort(user.get("digest_llm_reasoning_effort")) or "default"
 
     if personal_key:
         provider = personal_provider or hh_provider or "openai"
@@ -647,21 +669,26 @@ def resolve_digest_llm_config(
             "api_key": personal_key,
             "model": model,
             "base_url": base_url,
+            "reasoning_effort": personal_reasoning,
             "source": "personal",
             "allow_private_base_url": allow_private,
         }
 
     # Security (B1): NEVER apply personal_base or personal_provider when falling back to the
     # shared household key — prevents non-admin users from redirecting hh_key to an attacker host.
+    # Selecting a personal reasoning_effort is safe because it never redirects the key; when set to
+    # "default", inherit the household default reasoning level.
     provider = hh_provider or ("openai" if hh_key else "")
     model = hh_model or (default_model_for(provider) if provider else "")
     base_url = hh_base or (default_base_url_for(provider) if provider else "")
+    reasoning_effort = personal_reasoning if personal_reasoning != "default" else hh_reasoning
     allow_private = bool(settings.allow_private_llm_base_urls and hh_base)
     return {
         "provider": provider,
         "api_key": hh_key,
         "model": model,
         "base_url": base_url,
+        "reasoning_effort": reasoning_effort,
         "source": "household" if hh_key else "none",
         "allow_private_base_url": allow_private,
     }
@@ -680,6 +707,12 @@ def describe_digest_llm_config(
     )
     hh_model = (db.get_setting("digest_llm_model") or "").strip() or settings.digest_llm_model
     hh_base = (db.get_setting("digest_llm_base_url") or "").strip().rstrip("/") or settings.digest_llm_base_url
+    hh_reasoning = (
+        normalize_reasoning_effort(db.get_setting("digest_llm_reasoning_effort"))
+        or normalize_reasoning_effort(settings.digest_llm_reasoning_effort)
+        or "default"
+    )
+    personal_reasoning = normalize_reasoning_effort(user.get("digest_llm_reasoning_effort")) or "default"
     has_hh_db_key = bool(db.get_setting("digest_llm_api_key_enc"))
     has_hh_env_key = bool(settings.digest_llm_api_key)
     has_personal_key = bool(user.get("digest_llm_api_key_enc"))
@@ -691,12 +724,15 @@ def describe_digest_llm_config(
         "effective_provider": eff["provider"] or None,
         "effective_model": eff["model"] or None,
         "effective_base_url": eff["base_url"] or None,
+        "effective_reasoning_effort": eff["reasoning_effort"],
         "household_provider": hh_provider or None,
         "household_model": hh_model or (default_model_for(hh_provider) if hh_provider else None),
         "household_base_url": hh_base or (default_base_url_for(hh_provider) if hh_provider else None),
+        "household_reasoning_effort": hh_reasoning,
         "personal_provider": normalize_provider(user.get("digest_llm_provider")) or None,
         "personal_model": (user.get("digest_llm_model") or "").strip() or None,
         "personal_base_url": (user.get("digest_llm_base_url") or "").strip().rstrip("/") or None,
+        "personal_reasoning_effort": personal_reasoning,
     }
 
 
@@ -714,6 +750,7 @@ def _digest_row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
         "profile_name": row.get("profile_name") or DEFAULT_DIGEST_PROFILE_NAME,
         "provider": row["provider"],
         "model": row["model"],
+        "reasoning_effort": normalize_reasoning_effort(row.get("reasoning_effort")) or "default",
         "prompt_summary": row["prompt_summary"],
         "markdown": row["markdown"],
         "post_count": int(row.get("post_count") or 0),
@@ -786,7 +823,7 @@ async def generate_user_ai_digest(
     eff = resolve_digest_llm_config(settings, db, crypto, user)
     if not eff["provider"] or not eff["api_key"]:
         raise DigestLLMError(
-            "No AI Digest LLM API key is configured yet. Add an OpenAI-compatible, Anthropic, or Gemini key in Settings.",
+            "No AI Digest LLM API key is configured yet. Add an OpenAI-compatible, DeepSeek, Anthropic, or Gemini key in Settings.",
             status_code=400,
         )
 
@@ -799,7 +836,15 @@ async def generate_user_ai_digest(
 
     prefs = dict(profile)
     if overrides:
-        for key in ("custom_instructions", "style", "window_hours", "feed_sources", "exclude_filtered", "max_posts"):
+        for key in (
+            "custom_instructions",
+            "style",
+            "window_hours",
+            "feed_sources",
+            "exclude_filtered",
+            "max_posts",
+            "reasoning_effort",
+        ):
             if key in overrides and overrides[key] is not None:
                 prefs[key] = overrides[key]
 
@@ -954,6 +999,9 @@ async def generate_user_ai_digest(
         + "\n".join(post_lines)
     )
 
+    profile_reasoning = normalize_reasoning_effort(prefs.get("reasoning_effort"), allow_inherit=True) or "inherit"
+    resolved_reasoning = eff["reasoning_effort"] if profile_reasoning == "inherit" else profile_reasoning
+
     max_tokens = 900 if style == "brief" else (1600 if style == "executive" else 2400)
     llm_res = await llm_client.generate_markdown(
         provider=eff["provider"],
@@ -963,6 +1011,7 @@ async def generate_user_ai_digest(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         max_tokens=max_tokens,
+        reasoning_effort=resolved_reasoning,
         allow_private_base_url=bool(eff.get("allow_private_base_url", False)),
     )
 
@@ -977,9 +1026,9 @@ async def generate_user_ai_digest(
         conn.execute(
             """
             INSERT INTO user_digests (
-                id, user_id, profile_id, profile_name, provider, model, prompt_summary, markdown,
-                post_count, supporting_tweets_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, user_id, profile_id, profile_name, provider, model, reasoning_effort,
+                prompt_summary, markdown, post_count, supporting_tweets_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 digest_id,
@@ -988,6 +1037,7 @@ async def generate_user_ai_digest(
                 profile["name"],
                 llm_res.provider,
                 llm_res.model,
+                llm_res.reasoning_effort,
                 prompt_summary,
                 llm_res.markdown,
                 len(supporting_tweets),

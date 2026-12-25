@@ -10,7 +10,7 @@
 - **Quick Filter Peek Toggle (`F` shortcut):** Switch instantly between **Clean**, **Peek Filtered** (dimmed inline cards with clean filter reason pills), and **Only Filtered**. Toggling filters On/Off updates your feed instantaneously with zero API calls.
 - **Bounded Live Backfill & Shared Household Cache:** Adding a filter or toggling Vision ON runs a bounded background backfill (at most 50 recent tweets / 25 recent media tweets) with live SSE progress (`/api/events`). Scores are cached by canonical `(tweet_id, rule_hash, model)` globally in SQLite WAL so household members sharing presets never pay twice for the same tweet.
 - **Zero-Cost Local Fast Filters:** Filter promoted posts, X language tags (`es`, `pt`, etc.), muted `@handles`, and muted keywords locally at `$0` before calling Jev.
-- **Customizable AI-Generated Digests (BYO LLM) + Bot API:** Dedicated **Digest** tab with both Jev-ranked AI/Tech/Markets feeds and customizable Markdown briefings powered by your own **OpenAI-compatible** (OpenAI, OpenRouter, Groq, Together, Ollama), **Anthropic**, or **Google Gemini** API key (`DIGEST_LLM_*` or encrypted in Settings), with saved history (`GET /api/digest/latest`, `GET /api/digest/history`, `POST /api/digest/generate`) accessible via personal Bearer tokens.
+- **Customizable AI-Generated Digests (BYO LLM) + Bot API:** Dedicated **Digest** tab with both Jev-ranked AI/Tech/Markets feeds and customizable Markdown briefings powered by your own **OpenAI-compatible** (OpenAI, OpenRouter, Groq, Together, Ollama), **DeepSeek** (`deepseek-flash` / `deepseek-v4-pro`), **Anthropic**, or **Google Gemini** API key (`DIGEST_LLM_*` or encrypted in Settings) with configurable **Reasoning Level** (`default` / `none` / `low` / `medium` / `high` / `max`, plus per-profile overrides) and saved history (`GET /api/digest/latest`, `GET /api/digest/history`, `POST /api/digest/generate`) accessible via personal Bearer tokens.
 - **Multi-User Household Auth:** Supports **OIDC** (Authelia / Authentik / Pocket ID with PKCE `S256`, `state`, `nonce`, and JWKS verification), **Local Accounts** (first-run admin setup + single-use invite links), optional **Trusted ForwardAuth**, and **Personal Bearer API Tokens**.
 - **Mobile Installable PWA:** Full Web App Manifest (`/manifest.webmanifest`), real crisp PNG icons (including maskable & `apple-touch-icon.png`), root-scoped Service Worker (`/sw.js`) that **never** caches `/api/*`, safe-area inset support, and dynamic `theme-color`.
 
@@ -145,7 +145,16 @@ curl -sS -X POST "https://clean-x.yourdomain.com/api/digest/generate" \
   -d '{}' | jq -r '.digest.markdown'
 ```
 
-To configure a default household LLM via environment variables, set `DIGEST_LLM_PROVIDER` (`openai`, `anthropic`, or `gemini`) along with `DIGEST_LLM_API_KEY` (and optional `DIGEST_LLM_MODEL` / `DIGEST_LLM_BASE_URL`). Provider-specific variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) are inherited **only** when `DIGEST_LLM_PROVIDER` is explicitly set to that provider. Custom LLM base URLs must use public `https://` endpoints by default; to use a self-hosted local/LAN model (such as Ollama or LM Studio), set `ALLOW_PRIVATE_LLM_BASE_URLS=true` as the administrator. You can also configure household or per-user LLM keys encrypted at rest in **Settings → Household Admin** or **Settings → AI & Jev**.
+To configure a default household LLM via environment variables, set `DIGEST_LLM_PROVIDER` (`openai`, `deepseek`, `anthropic`, or `gemini`) along with `DIGEST_LLM_API_KEY` (and optional `DIGEST_LLM_MODEL`, `DIGEST_LLM_BASE_URL`, and `DIGEST_LLM_REASONING_EFFORT` set to `default`, `none`, `low`, `medium`, `high`, or `max`). For example, to use DeepSeek natively:
+
+```env
+DIGEST_LLM_PROVIDER=deepseek
+DIGEST_LLM_API_KEY=sk-your-deepseek-key
+DIGEST_LLM_MODEL=deepseek-flash    # fast/cheap default; or deepseek-v4-pro for flagship reasoning
+DIGEST_LLM_REASONING_EFFORT=medium # default | none | low | medium | high | max
+```
+
+Provider-specific variables (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) are inherited **only** when `DIGEST_LLM_PROVIDER` is explicitly set to that provider. Custom LLM base URLs must use public `https://` endpoints by default; to use a self-hosted local/LAN model (such as Ollama or LM Studio), set `ALLOW_PRIVATE_LLM_BASE_URLS=true` as the administrator. You can also configure household or per-user LLM keys and reasoning levels encrypted at rest in **Settings → Household Admin** or **Settings → AI & Jev**, and override the reasoning level per named Digest profile.
 
 ---
 

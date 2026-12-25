@@ -31,6 +31,7 @@ class UserPublic(BaseModel):
     digest_llm_provider: str | None = None
     digest_llm_model: str | None = None
     digest_llm_base_url: str | None = None
+    digest_llm_reasoning_effort: str = "default"
     filter_promoted: bool = True
     excluded_langs: list[str] = Field(default_factory=list)
     muted_handles: list[str] = Field(default_factory=list)
@@ -124,11 +125,12 @@ class UserPreferencesUpdate(BaseModel):
     typesafe_api_key: str | None = None
     clear_typesafe_api_key: bool = False
     typesafe_model: str | None = None
-    digest_llm_provider: Literal["", "openai", "anthropic", "gemini"] | None = None
+    digest_llm_provider: Literal["", "openai", "deepseek", "anthropic", "gemini"] | None = None
     digest_llm_api_key: str | None = None
     clear_digest_llm_api_key: bool = False
     digest_llm_model: str | None = Field(default=None, max_length=120)
     digest_llm_base_url: str | None = Field(default=None, max_length=300)
+    digest_llm_reasoning_effort: Literal["default", "none", "low", "medium", "high", "max"] | None = None
 
 
 class AdminJevSettingsUpdate(BaseModel):
@@ -139,11 +141,12 @@ class AdminJevSettingsUpdate(BaseModel):
 
 
 class AdminDigestLLMSettingsUpdate(BaseModel):
-    provider: Literal["", "openai", "anthropic", "gemini"] | None = None
+    provider: Literal["", "openai", "deepseek", "anthropic", "gemini"] | None = None
     api_key: str | None = None
     clear_api_key: bool = False
     model: str | None = Field(default=None, max_length=120)
     base_url: str | None = Field(default=None, max_length=300)
+    reasoning_effort: Literal["default", "none", "low", "medium", "high", "max"] | None = None
 
 
 class DigestSettingsUpdate(BaseModel):
@@ -153,6 +156,7 @@ class DigestSettingsUpdate(BaseModel):
     feed_sources: Literal["both", "for-you", "following"] | None = None
     exclude_filtered: bool | None = None
     max_posts: int | None = Field(default=None, ge=5, le=80)
+    reasoning_effort: Literal["inherit", "default", "none", "low", "medium", "high", "max"] | None = None
 
 
 class DigestProfileCreateRequest(BaseModel):
@@ -163,6 +167,7 @@ class DigestProfileCreateRequest(BaseModel):
     feed_sources: Literal["both", "for-you", "following"] = "both"
     exclude_filtered: bool = True
     max_posts: int = Field(default=45, ge=5, le=80)
+    reasoning_effort: Literal["inherit", "default", "none", "low", "medium", "high", "max"] = "inherit"
 
 
 class DigestProfileUpdateRequest(BaseModel):
@@ -173,6 +178,7 @@ class DigestProfileUpdateRequest(BaseModel):
     feed_sources: Literal["both", "for-you", "following"] | None = None
     exclude_filtered: bool | None = None
     max_posts: int | None = Field(default=None, ge=5, le=80)
+    reasoning_effort: Literal["inherit", "default", "none", "low", "medium", "high", "max"] | None = None
     sort_order: int | None = Field(default=None, ge=0, le=1000)
 
 
@@ -184,6 +190,7 @@ class DigestGenerateRequest(BaseModel):
     feed_sources: Literal["both", "for-you", "following"] | None = None
     exclude_filtered: bool | None = None
     max_posts: int | None = Field(default=None, ge=5, le=80)
+    reasoning_effort: Literal["inherit", "default", "none", "low", "medium", "high", "max"] | None = None
 
 
 class FilterCreateRequest(BaseModel):
