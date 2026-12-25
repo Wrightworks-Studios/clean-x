@@ -80,6 +80,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [personalKey, setPersonalKey] = useState("");
   const [personalModel, setPersonalModel] = useState(user.typesafe_model || "");
   const [autoRefreshMin, setAutoRefreshMin] = useState(user.auto_refresh_minutes || 0);
+  const [allowBackgroundRefresh, setAllowBackgroundRefresh] = useState(true);
   const [savingPersonalJev, setSavingPersonalJev] = useState(false);
 
   // BYO Digest LLM state (personal override)
@@ -143,6 +144,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           "default") as DigestReasoningEffort
       );
       setAutoRefreshMin(s.user.auto_refresh_minutes || 0);
+      setAllowBackgroundRefresh(s.allow_background_refresh ?? true);
+      onUserUpdated(s.user);
       setTokens(t.tokens);
       onJevConfiguredChange?.(s.jev.configured);
     } catch {
@@ -841,17 +844,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold xc-muted mb-1">
-                  Auto-Refresh Timeline Interval (minutes, 0 = manual only)
+                <label htmlFor="auto-refresh-select" className="block text-xs font-semibold xc-muted mb-1">
+                  Background Auto-Refresh (Pre-Warmed Instant Opens)
                 </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={1440}
+                <select
+                  id="auto-refresh-select"
                   value={autoRefreshMin}
                   onChange={(e) => setAutoRefreshMin(Number(e.target.value))}
-                  className="w-36 px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text"
-                />
+                  disabled={!allowBackgroundRefresh}
+                  className="w-full sm:max-w-xs px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text disabled:opacity-50"
+                >
+                  <option value={0}>Off (Manual refresh only)</option>
+                  <option value={15}>Every 15 min</option>
+                  <option value={30}>Every 30 min</option>
+                  <option value={60}>Every 60 min</option>
+                  {![0, 15, 30, 60].includes(autoRefreshMin) && (
+                    <option value={autoRefreshMin}>Every {autoRefreshMin} min (custom)</option>
+                  )}
+                </select>
+                <p className="text-[11px] xc-muted mt-1 leading-snug">
+                  {allowBackgroundRefresh
+                    ? "Gently pre-fetches a small batch (25 posts) and pre-scores with Jev in the background while active, pausing automatically on X rate limits or inactivity (>7 days)."
+                    : "Background auto-refresh is disabled on this server (ALLOW_BACKGROUND_REFRESH=false)."}
+                </p>
+                {allowBackgroundRefresh && user.bg_refresh_note && (
+                  <div
+                    className={`mt-2 px-3 py-2 rounded-xl border text-[11px] ${
+                      user.bg_refresh_status === "ok"
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                        : user.bg_refresh_status === "auth_error" || user.bg_refresh_status === "error"
+                          ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                          : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                    }`}
+                  >
+                    {user.bg_refresh_note}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button

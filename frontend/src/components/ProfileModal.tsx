@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, BadgeCheck, ExternalLink, Loader2, MapPin } from "lucide-react";
+import { AlertCircle, ArrowLeft, BadgeCheck, ExternalLink, Loader2, MapPin, RefreshCw } from "lucide-react";
 import { api, ApiError } from "../api";
 import type { CuratedTweet, FilterRule, UserProfileData } from "../types";
 import { evaluateTweet, type LocalFilterPrefs } from "../utils/filterEngine";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { formatCompactNumber } from "../utils/format";
+import { profileClientCache } from "../utils/feedState";
+import { VideoSurfaceProvider } from "../utils/videoAutoplay";
 import { TweetCard } from "./TweetCard";
 
 interface ProfileModalProps {
@@ -32,6 +34,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [tweets, setTweets] = useState<CuratedTweet[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,33 +53,66 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handle, onClose]);
 
+  const fetchProfileData = useCallback(
+    async (rawHandle: string, force = false, isCancelled?: () => boolean) => {
+      const cleanHandle = rawHandle.replace(/^@/, "").toLowerCase();
+      if (!force) {
+        const cached = profileClientCache.get(cleanHandle);
+        if (cached) {
+          setProfile(cached.profile);
+          setTweets(cached.tweets);
+          setNextCursor(cached.nextCursor);
+          setError(null);
+          setLoading(false);
+          return;
+        }
+      }
+
+      if (force) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setProfile(null);
+        setTweets([]);
+        setNextCursor(null);
+      }
+      setError(null);
+
+      try {
+        const res = await api.getAuthorProfile(rawHandle, undefined, force);
+        if (isCancelled?.()) return;
+        const resolvedCursor = res.next_cursor ?? null;
+        setProfile(res.profile);
+        setTweets(res.tweets);
+        setNextCursor(resolvedCursor);
+        profileClientCache.set(cleanHandle, {
+          handle: cleanHandle,
+          profile: res.profile,
+          tweets: res.tweets,
+          nextCursor: resolvedCursor,
+        });
+      } catch (err) {
+        if (!isCancelled?.()) {
+          setError(err instanceof ApiError ? err.message : "Failed to load profile");
+        }
+      } finally {
+        if (!isCancelled?.()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     if (!handle) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setProfile(null);
-    setTweets([]);
-    setNextCursor(null);
-    api
-      .getAuthorProfile(handle)
-      .then((res) => {
-        if (cancelled) return;
-        setProfile(res.profile);
-        setTweets(res.tweets);
-        setNextCursor(res.next_cursor ?? null);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : "Failed to load profile");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
+    void fetchProfileData(handle, false, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [handle]);
+  }, [handle, fetchProfileData]);
 
   const loadMorePosts = useCallback(async (): Promise<InfiniteScrollLoadResult> => {
     if (!handle || !nextCursor || loadingMore) return { nextCursor };
@@ -85,14 +121,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       const prevIds = new Set(tweets.map((t) => t.id));
       const res = await api.getAuthorProfile(handle, nextCursor);
       const added = res.tweets.filter((t) => !prevIds.has(t.id));
-      setTweets((prev) => [...prev, ...added]);
+      const nextTweets = [...tweets, ...added];
+      setTweets(nextTweets);
       const updatedCursor = res.next_cursor ?? null;
       setNextCursor(updatedCursor);
+      const cleanHandle = handle.replace(/^@/, "").toLowerCase();
+      profileClientCache.set(cleanHandle, {
+        handle: cleanHandle,
+        profile,
+        tweets: nextTweets,
+        nextCursor: updatedCursor,
+      });
       return { nextCursor: updatedCursor, addedVisibleCount: added.length };
     } finally {
       setLoadingMore(false);
     }
-  }, [handle, nextCursor, loadingMore, tweets]);
+  }, [handle, profile, nextCursor, loadingMore, tweets]);
 
   const profileScroll = useInfiniteScroll({
     enabled: Boolean(handle) && infiniteScroll && !loading,
@@ -135,15 +179,27 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 )}
               </div>
             </div>
-            <a
-              href={`https://x.com/${handle.replace(/^@/, "")}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[44px] px-1.5 text-xs font-bold text-[#1d9bf0] inline-flex items-center gap-1 hover:underline shrink-0"
-            >
-              <span className="hidden sm:inline">Open on X</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={loading || refreshing}
+                onClick={() => handle && void fetchProfileData(handle, true)}
+                aria-label="Refresh profile"
+                title="Force refresh profile from X"
+                className="min-h-[36px] min-w-[36px] p-2 rounded-full xc-hover xc-muted hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-[#1d9bf0]" : ""}`} />
+              </button>
+              <a
+                href={`https://x.com/${handle.replace(/^@/, "")}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-1.5 text-xs font-bold text-[#1d9bf0] inline-flex items-center gap-1 hover:underline shrink-0"
+              >
+                <span className="hidden sm:inline">Open on X</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
         </header>
 
@@ -151,6 +207,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           ref={scrollContainerRef}
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav md:pb-8"
         >
+          <VideoSurfaceProvider surface="modal" scrollRootRef={scrollContainerRef}>
           {loading ? (
             <div className="py-16 text-center xc-muted text-sm">Loading @{handle}…</div>
           ) : error ? (
@@ -259,6 +316,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             )}
             </>
           )}
+          </VideoSurfaceProvider>
         </div>
       </div>
     </div>

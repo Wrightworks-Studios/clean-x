@@ -58,51 +58,79 @@ class SystemOneResult:
     latency_ms: int
 
 
+def _has_h2_support() -> bool:
+    try:
+        import h2  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
 def build_tweet_state(
     tweet: dict[str, Any],
     *,
     media_entries: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Construct the structured System One state payload for a tweet.
+    """Construct a compact structured System One state payload for a tweet.
 
-    Always includes author metadata and nested quoted_tweet context when present
-    so quote-tweets, author identity/origin rules, and context-dependent posts
-    are judged accurately. When `media_entries` is supplied (each containing a
-    unique UUID image asset reference), attaches `state["media"]`.
+    Omits empty/null/default fields to save input tokens while always preserving
+    tweet text, author name/handle (origin/identity awareness), quoted_tweet
+    context, and attached media asset references when present.
     """
     author = tweet.get("author") or {}
+    tweet_obj: dict[str, Any] = {
+        "text": _truncate_text(tweet.get("text"), MAX_TWEET_TEXT_CHARS).strip(),
+    }
+    lang = str(tweet.get("lang") or "").strip()[:16]
+    if lang:
+        tweet_obj["lang"] = lang
+    if bool(tweet.get("isRetweet", False)):
+        tweet_obj["is_retweet"] = True
+    if tweet.get("retweetedBy"):
+        rt_by = _truncate_text(tweet.get("retweetedBy"), MAX_AUTHOR_HANDLE_CHARS).strip()
+        if rt_by:
+            tweet_obj["retweeted_by"] = rt_by
+    raw_urls = [u for u in (tweet.get("urls") or []) if u][:5]
+    if raw_urls:
+        tweet_obj["urls"] = [_truncate_text(u, MAX_URL_CHARS) for u in raw_urls]
+
+    author_obj: dict[str, Any] = {
+        "handle": _truncate_text(author.get("screenName"), MAX_AUTHOR_HANDLE_CHARS).strip(),
+    }
+    author_name = _truncate_text(author.get("name"), MAX_AUTHOR_NAME_CHARS).strip()
+    if author_name:
+        author_obj["name"] = author_name
+    if bool(author.get("verified", False)):
+        author_obj["verified"] = True
+    followers = int(author.get("followers") or 0)
+    if followers > 0:
+        author_obj["followers"] = followers
+
     state: dict[str, Any] = {
-        "tweet": {
-            "text": _truncate_text(tweet.get("text"), MAX_TWEET_TEXT_CHARS),
-            "lang": str(tweet.get("lang") or "")[:16],
-            "is_retweet": bool(tweet.get("isRetweet", False)),
-            "retweeted_by": _truncate_text(tweet.get("retweetedBy"), MAX_AUTHOR_HANDLE_CHARS)
-            if tweet.get("retweetedBy")
-            else None,
-            "urls": [_truncate_text(u, MAX_URL_CHARS) for u in list(tweet.get("urls") or [])[:5]],
-        },
-        "author": {
-            "name": _truncate_text(author.get("name"), MAX_AUTHOR_NAME_CHARS),
-            "handle": _truncate_text(author.get("screenName"), MAX_AUTHOR_HANDLE_CHARS),
-            "verified": bool(author.get("verified", False)),
-            "followers": int(author.get("followers") or 0),
-        },
+        "tweet": tweet_obj,
+        "author": author_obj,
     }
     quoted = tweet.get("quotedTweet")
     if isinstance(quoted, dict) and (quoted.get("text") or quoted.get("id")):
         q_author = quoted.get("author") or {}
-        state["quoted_tweet"] = {
-            "text": _truncate_text(quoted.get("text"), MAX_QUOTED_TEXT_CHARS),
-            "author_name": _truncate_text(q_author.get("name"), MAX_AUTHOR_NAME_CHARS),
-            "author_handle": _truncate_text(q_author.get("screenName"), MAX_AUTHOR_HANDLE_CHARS),
+        qt_obj: dict[str, Any] = {
+            "text": _truncate_text(quoted.get("text"), MAX_QUOTED_TEXT_CHARS).strip(),
         }
+        q_name = _truncate_text(q_author.get("name"), MAX_AUTHOR_NAME_CHARS).strip()
+        q_handle = _truncate_text(q_author.get("screenName"), MAX_AUTHOR_HANDLE_CHARS).strip()
+        if q_name:
+            qt_obj["author_name"] = q_name
+        if q_handle:
+            qt_obj["author_handle"] = q_handle
+        state["quoted_tweet"] = qt_obj
     if media_entries:
         state["media"] = media_entries
     return state
 
 
 class JevClient:
-    """Async client for POST /v1/systemone (JSON and multipart Vision) and GET /v1/models."""
+    """Async client for POST /v1/systemone (JSON and multipart Vision) and GET /v1/models with HTTP/2 connection pooling."""
 
     def __init__(
         self,
@@ -113,12 +141,30 @@ class JevClient:
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._external_client = http_client
+        self._owned_client: httpx.AsyncClient | None = None
         self.max_retries = max_retries
 
     def _get_client(self) -> tuple[httpx.AsyncClient, bool]:
         if self._external_client is not None:
             return self._external_client, False
-        return httpx.AsyncClient(timeout=30.0), True
+        if self._owned_client is None or self._owned_client.is_closed:
+            use_h2 = _has_h2_support()
+            self._owned_client = httpx.AsyncClient(
+                http2=use_h2,
+                timeout=httpx.Timeout(30.0, connect=10.0),
+                limits=httpx.Limits(
+                    max_connections=32,
+                    max_keepalive_connections=16,
+                    keepalive_expiry=60.0,
+                ),
+            )
+        return self._owned_client, False
+
+    async def aclose(self) -> None:
+        """Close the internally managed persistent AsyncClient cleanly on app shutdown."""
+        if self._owned_client is not None and not self._owned_client.is_closed:
+            await self._owned_client.aclose()
+        self._owned_client = None
 
     async def system_one(
         self,
@@ -204,7 +250,10 @@ class JevClient:
                 if resp.status_code == 429 or resp.status_code >= 500:
                     if attempt < self.max_retries:
                         retry_after = self._parse_retry_after(resp.headers.get("retry-after"))
-                        delay = retry_after if retry_after is not None else self._backoff_delay(attempt)
+                        if retry_after is not None:
+                            delay = retry_after + random.uniform(0.02, 0.20)
+                        else:
+                            delay = self._backoff_delay(attempt)
                         await asyncio.sleep(delay)
                         continue
                     logger.warning(

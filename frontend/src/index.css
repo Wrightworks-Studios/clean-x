@@ -127,6 +127,30 @@ body {
   .xc-switch-off {
     background-color: var(--switch-off);
   }
+
+  /* Subtle independent column scrollbar for static desktop sidebars */
+  .xc-subtle-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  .xc-subtle-scroll:hover {
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .xc-subtle-scroll::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .xc-subtle-scroll::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+  }
+
+  .xc-subtle-scroll:hover::-webkit-scrollbar-thumb {
+    background: var(--border);
+  }
 }
 
 /* Scrollbar polish */

@@ -258,8 +258,9 @@ async def refresh_feed(
         fetched,
         include_digest=(feed_type in {"for-you", "following"}),
         skip_local_filtered=True,
-        source="refresh",
+        source="load_more" if body.cursor else "refresh",
         event_prefix="scoring",
+        feed_type=feed_type,
     )
 
     await events.publish(
@@ -307,6 +308,7 @@ async def get_tweet_thread(
     request: Request,
     max_replies: int = Query(default=25, ge=1, le=100),
     cursor: str | None = Query(default=None),
+    force: bool = Query(default=False),
     user: dict = Depends(get_current_user),
 ) -> dict:
     clean_id = tweet_id.strip()
@@ -314,8 +316,27 @@ async def get_tweet_thread(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tweet ID")
     twitter: TwitterService = request.app.state.twitter
     engine: FilterEngine = request.app.state.filter_engine
-    tweets, next_cursor = await twitter.fetch_thread(user, clean_id, max_replies=max_replies, cursor=cursor)
-    twitter.record_user_seen_tweets(user["id"], tweets, parent_tweet_id=clean_id, source="thread")
+
+    from_cache = False
+    cached_at: str | None = None
+    if not cursor and not force:
+        cached_hit = twitter.get_cached_thread(user["id"], clean_id, min_replies=max_replies)
+        if cached_hit is not None:
+            tweets, next_cursor, cached_at = cached_hit
+            from_cache = True
+
+    if not from_cache:
+        tweets, next_cursor = await twitter.fetch_thread(user, clean_id, max_replies=max_replies, cursor=cursor)
+        twitter.record_user_seen_tweets(user["id"], tweets, parent_tweet_id=clean_id, source="thread")
+        if not cursor and tweets:
+            twitter.save_cached_thread(
+                user["id"],
+                clean_id,
+                tweets,
+                max_replies=max_replies,
+                next_cursor=next_cursor,
+            )
+
     filters = engine.list_user_filters(user["id"])
 
     focal_tweet = next((t for t in tweets if t["id"] == clean_id), None)
@@ -348,6 +369,8 @@ async def get_tweet_thread(
         "next_cursor": next_cursor,
         "filter_comments": bool(user.get("filter_comments", 1)),
         "reply_scoring": reply_scoring,
+        "cached": from_cache,
+        "cached_at": cached_at,
     }
 
 
@@ -399,13 +422,31 @@ async def get_author_profile(
     count: int = Query(default=30, ge=5, le=100),
     cursor: str | None = Query(default=None),
     score: bool = Query(default=True),
+    force: bool = Query(default=False),
     user: dict = Depends(get_current_user),
 ) -> dict:
     twitter: TwitterService = request.app.state.twitter
     engine: FilterEngine = request.app.state.filter_engine
     effective_count = min(count, MAX_PAGINATED_FETCH_COUNT) if cursor else count
-    profile = await twitter.fetch_user_profile(user, handle) if not cursor else None
-    posts, next_cursor = await twitter.fetch_user_posts(user, handle, count=effective_count, cursor=cursor)
+
+    from_cache = False
+    cached_at: str | None = None
+    profile = None
+    posts: list[dict] = []
+    next_cursor: str | None = None
+
+    if not cursor and not force:
+        cached_prof = twitter.get_cached_profile(user["id"], handle, min_count=effective_count)
+        if cached_prof is not None:
+            profile, posts, next_cursor, cached_at = cached_prof
+            from_cache = True
+
+    if not from_cache:
+        profile = await twitter.fetch_user_profile(user, handle) if not cursor else None
+        posts, next_cursor = await twitter.fetch_user_posts(user, handle, count=effective_count, cursor=cursor)
+        if not cursor and profile is not None:
+            twitter.save_cached_profile(user["id"], handle, profile, posts, next_cursor=next_cursor)
+
     is_cross_site = request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site"
     if score and posts and not is_cross_site:
         await engine.score_tweets_for_user(
@@ -423,6 +464,8 @@ async def get_author_profile(
         "tweets": enriched,
         "filters": filters,
         "next_cursor": next_cursor,
+        "cached": from_cache,
+        "cached_at": cached_at,
     }
 
 

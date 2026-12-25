@@ -11,13 +11,21 @@ import type {
   FilterRule,
   NavSection,
   PeekMode,
+  ScoresBatchEvent,
   ThemeMode,
   ThreadScoreEvent,
   UserPublic,
 } from "./types";
 import { evaluateTimeline, nextPeekMode, type LocalFilterPrefs } from "./utils/filterEngine";
+import {
+  applyScoresBatchToTweets,
+  profileClientCache,
+  threadClientCache,
+  type FeedSnapshot,
+} from "./utils/feedState";
 import type { InfiniteScrollLoadResult } from "./utils/infiniteScroll";
 import { syncThemeColorMeta, usePwaInstall } from "./utils/pwa";
+import { VideoAutoplayProvider } from "./utils/videoAutoplay";
 import { LeftRail } from "./components/LeftRail";
 import { MobileNav } from "./components/MobileNav";
 import { RightSidebar } from "./components/RightSidebar";
@@ -75,6 +83,9 @@ export const App: React.FC = () => {
   const pwa = usePwaInstall();
   const currentFeedRef = useRef<FeedType>("for-you");
   const threadEventSeqRef = useRef(0);
+  const feedCacheRef = useRef<Partial<Record<FeedType, FeedSnapshot>>>({});
+  const savedOverlayScrollYRef = useRef<number | null>(null);
+  const prevOverlayOpenRef = useRef(false);
 
   // Sync HTML theme attribute & dynamic <meta name="theme-color">
   useEffect(() => {
@@ -111,19 +122,43 @@ export const App: React.FC = () => {
   const activeFeedType: FeedType = section === "bookmarks" ? "bookmarks" : feedType;
   currentFeedRef.current = activeFeedType;
 
-  const loadFeed = useCallback(async (ft: FeedType) => {
-    setLoadingFeed(true);
+  const saveCurrentFeedScroll = useCallback((ft: FeedType) => {
+    const existing = feedCacheRef.current[ft];
+    if (existing && typeof window !== "undefined") {
+      existing.scrollY = window.scrollY;
+    }
+  }, []);
+
+  const loadFeed = useCallback(async (ft: FeedType, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setLoadingFeed(true);
+    }
     setFeedError(null);
     try {
       const res = await api.getFeed(ft);
-      setTweets(res.tweets);
-      setFilters(res.filters);
-      setMeta(res.meta);
-      setJevConfigured(res.jev_configured);
+      const prevScroll = feedCacheRef.current[ft]?.scrollY ?? 0;
+      feedCacheRef.current[ft] = {
+        feedType: ft,
+        tweets: res.tweets,
+        meta: res.meta,
+        scrollY: prevScroll,
+        loadedAt: Date.now(),
+      };
+      if (currentFeedRef.current === ft) {
+        setTweets(res.tweets);
+        setFilters(res.filters);
+        setMeta(res.meta);
+        setJevConfigured(res.jev_configured);
+      }
     } catch (err) {
-      setFeedError(err instanceof ApiError ? err.message : "Failed to load timeline");
+      if (!silent) {
+        setFeedError(err instanceof ApiError ? err.message : "Failed to load timeline");
+      }
     } finally {
-      setLoadingFeed(false);
+      if (!silent) {
+        setLoadingFeed(false);
+      }
     }
   }, []);
 
@@ -146,19 +181,83 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Load user data when authenticated
+  // Load user data when authenticated (and clear client caches when switching accounts)
   useEffect(() => {
+    feedCacheRef.current = {};
+    threadClientCache.clear();
+    profileClientCache.clear();
     if (!user) return;
     loadFiltersAndPresets();
     loadDigestPreview();
   }, [user?.id, loadFiltersAndPresets, loadDigestPreview]);
 
+  // Instant restoration from in-memory feed cache on tab/section switches; zero reload flash
   useEffect(() => {
     if (!user) return;
-    if (section === "home" || section === "bookmarks") {
-      loadFeed(activeFeedType);
+    if (section !== "home" && section !== "bookmarks") return;
+
+    const cached = feedCacheRef.current[activeFeedType];
+    if (cached) {
+      setTweets(cached.tweets);
+      setMeta(cached.meta);
+      setLoadingFeed(false);
+      const targetScroll = cached.scrollY;
+      if (typeof window !== "undefined") {
+        requestAnimationFrame(() => window.scrollTo(0, targetScroll));
+      }
+      // Silently sync from SQLite if older than 60s without flashing a spinner
+      if (Date.now() - cached.loadedAt > 60_000) {
+        void loadFeed(activeFeedType, { silent: true });
+      }
+      return;
     }
+
+    void loadFeed(activeFeedType);
   }, [user?.id, section, activeFeedType, loadFeed]);
+
+  // Open/close helpers that preserve Home feed state & exact scroll offset across Post/Profile -> Back
+  const openThreadOverlay = useCallback(
+    (tweetId: string) => {
+      if (!activeThreadId && !activeAuthorHandle && typeof window !== "undefined") {
+        savedOverlayScrollYRef.current = window.scrollY;
+        saveCurrentFeedScroll(currentFeedRef.current);
+      }
+      setActiveAuthorHandle(null);
+      setActiveThreadId(tweetId);
+    },
+    [activeThreadId, activeAuthorHandle, saveCurrentFeedScroll]
+  );
+
+  const openAuthorOverlay = useCallback(
+    (handle: string) => {
+      if (!activeThreadId && !activeAuthorHandle && typeof window !== "undefined") {
+        savedOverlayScrollYRef.current = window.scrollY;
+        saveCurrentFeedScroll(currentFeedRef.current);
+      }
+      setActiveThreadId(null);
+      setActiveAuthorHandle(handle);
+    },
+    [activeThreadId, activeAuthorHandle, saveCurrentFeedScroll]
+  );
+
+  const closeOverlays = useCallback(() => {
+    setActiveThreadId(null);
+    setActiveAuthorHandle(null);
+  }, []);
+
+  // Restore exact Home scroll offset instantaneously when closing Thread/Profile modal
+  useEffect(() => {
+    const isOverlayOpen = Boolean(activeThreadId || activeAuthorHandle);
+    if (prevOverlayOpenRef.current && !isOverlayOpen && savedOverlayScrollYRef.current !== null) {
+      const targetY = savedOverlayScrollYRef.current;
+      savedOverlayScrollYRef.current = null;
+      if (typeof window !== "undefined") {
+        window.scrollTo(0, targetY);
+        requestAnimationFrame(() => window.scrollTo(0, targetY));
+      }
+    }
+    prevOverlayOpenRef.current = isOverlayOpen;
+  }, [activeThreadId, activeAuthorHandle]);
 
   // SSE subscription for live fetch + Jev backfill progress
   useEffect(() => {
@@ -196,6 +295,43 @@ export const App: React.FC = () => {
       }
     });
 
+    es.addEventListener("scores_batch", (ev) => {
+      try {
+        const d = JSON.parse((ev as MessageEvent).data) as ScoresBatchEvent;
+        if (d.updates && Object.keys(d.updates).length > 0) {
+          setTweets((prev) => applyScoresBatchToTweets(prev, d.updates));
+          for (const key of Object.keys(feedCacheRef.current) as FeedType[]) {
+            const snap = feedCacheRef.current[key];
+            if (snap) {
+              feedCacheRef.current[key] = {
+                ...snap,
+                tweets: applyScoresBatchToTweets(snap.tweets, d.updates),
+              };
+            }
+          }
+        }
+        if (
+          !d.tweet_id &&
+          typeof d.completed === "number" &&
+          typeof d.total === "number" &&
+          d.total > 0
+        ) {
+          const pct = Math.round((d.completed / d.total) * 100);
+          const prefix = d.source === "backfill" ? "Jev backfill" : "Jev scoring";
+          setProgressLabel(`${prefix} ${d.completed}/${d.total}…`);
+          setProgressPct(pct);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("background_refresh_complete", () => {
+      // Pre-warmed background auto-refresh completed on server; silently sync cached SQLite feed
+      void loadFeed(currentFeedRef.current, { silent: true });
+      void loadDigestPreview();
+    });
+
     es.addEventListener("refresh_complete", () => {
       setProgressLabel(null);
       setProgressPct(null);
@@ -226,8 +362,8 @@ export const App: React.FC = () => {
     es.addEventListener("backfill_complete", () => {
       setProgressLabel(null);
       setProgressPct(null);
-      loadFeed(currentFeedRef.current);
-      loadDigestPreview();
+      void loadFeed(currentFeedRef.current, { silent: true });
+      void loadDigestPreview();
     });
 
     es.addEventListener("backfill_error", () => {
@@ -310,23 +446,19 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Optional auto-refresh timer
-  useEffect(() => {
-    if (!user || !user.auto_refresh_minutes || user.auto_refresh_minutes <= 0 || !user.x_connected) return;
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible" && (section === "home" || section === "bookmarks")) {
-        handleRefresh(false);
-      }
-    }, user.auto_refresh_minutes * 60 * 1000);
-    return () => clearInterval(interval);
-  }, [user?.auto_refresh_minutes, user?.x_connected, section, activeFeedType]);
-
   const handleRefresh = async (force = false) => {
     if (refreshing) return;
     setRefreshing(true);
     setFeedError(null);
     try {
       const res = await api.refreshFeed(activeFeedType, { force });
+      feedCacheRef.current[activeFeedType] = {
+        feedType: activeFeedType,
+        tweets: res.tweets,
+        meta: res.meta,
+        scrollY: 0,
+        loadedAt: Date.now(),
+      };
       setTweets(res.tweets);
       setFilters(res.filters);
       setMeta(res.meta);
@@ -356,6 +488,13 @@ export const App: React.FC = () => {
       });
       const nextEval = evaluateTimeline(res.tweets, res.filters, localPrefs, peekMode);
       const addedVisibleCount = nextEval.visible.filter((item) => !prevVisibleIds.has(item.tweet.id)).length;
+      feedCacheRef.current[activeFeedType] = {
+        feedType: activeFeedType,
+        tweets: res.tweets,
+        meta: res.meta,
+        scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+        loadedAt: Date.now(),
+      };
       setTweets(res.tweets);
       setFilters(res.filters);
       setMeta(res.meta);
@@ -502,16 +641,28 @@ export const App: React.FC = () => {
 
   const handleSelectSection = (nextSection: NavSection) => {
     const hadOverlay = Boolean(activeThreadId || activeAuthorHandle || mobileFilterSheetOpen);
+    if (section === "home" || section === "bookmarks") {
+      saveCurrentFeedScroll(activeFeedType);
+    }
     setActiveThreadId(null);
     setActiveAuthorHandle(null);
     setMobileFilterSheetOpen(false);
     setSection(nextSection);
-    if (!hadOverlay || nextSection !== section) {
+    if (!hadOverlay && nextSection !== section && nextSection !== "home" && nextSection !== "bookmarks") {
       window.scrollTo(0, 0);
     }
   };
 
+  const handleSelectFeedType = (nextFt: FeedType) => {
+    if (nextFt === feedType) return;
+    saveCurrentFeedScroll(activeFeedType);
+    setFeedType(nextFt);
+  };
+
   const openSearchWith = (q: string) => {
+    if (section === "home" || section === "bookmarks") {
+      saveCurrentFeedScroll(activeFeedType);
+    }
     setActiveThreadId(null);
     setActiveAuthorHandle(null);
     setMobileFilterSheetOpen(false);
@@ -520,9 +671,12 @@ export const App: React.FC = () => {
     window.scrollTo(0, 0);
   };
 
+  const activeVideoSurface = activeThreadId || activeAuthorHandle ? "modal" : "timeline";
+
   return (
+    <VideoAutoplayProvider activeSurface={activeVideoSurface}>
     <div className="min-h-[100dvh] xc-bg xc-text">
-      <div className="mx-auto max-w-[1260px] flex justify-center">
+      <div className="mx-auto max-w-[1260px] flex justify-center items-start">
         {/* Left Navigation Rail */}
         <LeftRail
           activeSection={section}
@@ -542,7 +696,7 @@ export const App: React.FC = () => {
             <FeedPage
               feedType={activeFeedType}
               isBookmarksMode={section === "bookmarks"}
-              onSelectFeedType={(ft) => setFeedType(ft)}
+              onSelectFeedType={handleSelectFeedType}
               user={user}
               evaluatedTweets={evaluation.visible}
               shownCount={evaluation.shownCount}
@@ -561,21 +715,21 @@ export const App: React.FC = () => {
               error={feedError}
               onRefresh={handleRefresh}
               onLoadMore={handleLoadMore}
-              onOpenThread={setActiveThreadId}
-              onOpenAuthor={setActiveAuthorHandle}
+              onOpenThread={openThreadOverlay}
+              onOpenAuthor={openAuthorOverlay}
               onOpenSearch={openSearchWith}
               onOpenImage={(images, index) => setLightbox({ images, index })}
-              onGoToSettings={() => setSection("settings")}
+              onGoToSettings={() => handleSelectSection("settings")}
             />
           )}
 
           {section === "digest" && (
             <DigestPage
-              onOpenThread={setActiveThreadId}
-              onOpenAuthor={setActiveAuthorHandle}
+              onOpenThread={openThreadOverlay}
+              onOpenAuthor={openAuthorOverlay}
               onOpenSearch={openSearchWith}
               onOpenImage={(images, index) => setLightbox({ images, index })}
-              onGoToSettings={() => setSection("settings")}
+              onGoToSettings={() => handleSelectSection("settings")}
             />
           )}
 
@@ -586,8 +740,8 @@ export const App: React.FC = () => {
               localPrefs={localPrefs}
               peekMode={peekMode}
               onChangePeekMode={setPeekMode}
-              onOpenThread={setActiveThreadId}
-              onOpenAuthor={setActiveAuthorHandle}
+              onOpenThread={openThreadOverlay}
+              onOpenAuthor={openAuthorOverlay}
               onOpenSearch={openSearchWith}
               onOpenImage={(images, index) => setLightbox({ images, index })}
             />
@@ -638,8 +792,8 @@ export const App: React.FC = () => {
           onToggleFilterComments={handleToggleFilterComments}
           onOpenPresets={() => setPresetOpen(true)}
           onSearchSubmit={openSearchWith}
-          onOpenDigest={() => setSection("digest")}
-          onOpenThread={setActiveThreadId}
+          onOpenDigest={() => handleSelectSection("digest")}
+          onOpenThread={openThreadOverlay}
         />
       </div>
 
@@ -696,11 +850,11 @@ export const App: React.FC = () => {
               }}
               onOpenDigest={() => {
                 setMobileFilterSheetOpen(false);
-                setSection("digest");
+                handleSelectSection("digest");
               }}
               onOpenThread={(id) => {
                 setMobileFilterSheetOpen(false);
-                setActiveThreadId(id);
+                openThreadOverlay(id);
               }}
             />
           </div>
@@ -726,8 +880,8 @@ export const App: React.FC = () => {
         defaultPeekMode={peekMode}
         threadScoreEvent={threadScoreEvent}
         onToggleFilterComments={handleToggleFilterComments}
-        onClose={() => setActiveThreadId(null)}
-        onOpenAuthor={setActiveAuthorHandle}
+        onClose={closeOverlays}
+        onOpenAuthor={openAuthorOverlay}
         onOpenSearch={openSearchWith}
         onOpenImage={(images, index) => setLightbox({ images, index })}
       />
@@ -737,8 +891,8 @@ export const App: React.FC = () => {
         filters={filters}
         localPrefs={localPrefs}
         infiniteScroll={user.infinite_scroll}
-        onClose={() => setActiveAuthorHandle(null)}
-        onOpenThread={setActiveThreadId}
+        onClose={closeOverlays}
+        onOpenThread={openThreadOverlay}
         onOpenSearch={openSearchWith}
         onOpenImage={(images, index) => setLightbox({ images, index })}
       />
@@ -753,6 +907,7 @@ export const App: React.FC = () => {
         />
       )}
     </div>
+    </VideoAutoplayProvider>
   );
 };
 

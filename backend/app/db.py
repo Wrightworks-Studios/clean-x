@@ -275,6 +275,40 @@ MIGRATIONS: list[tuple[int, str]] = [
         ALTER TABLE user_digests ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'default';
         """,
     ),
+    (
+        6,
+        """
+        ALTER TABLE users ADD COLUMN last_active_at TEXT;
+        ALTER TABLE users ADD COLUMN bg_refresh_last_run_at TEXT;
+        ALTER TABLE users ADD COLUMN bg_refresh_status TEXT;
+        ALTER TABLE users ADD COLUMN bg_refresh_note TEXT;
+        ALTER TABLE users ADD COLUMN bg_refresh_backoff_until TEXT;
+
+        CREATE TABLE IF NOT EXISTS thread_cache (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            tweet_id TEXT NOT NULL,
+            max_replies INTEGER NOT NULL DEFAULT 25,
+            tweet_ids_json TEXT NOT NULL DEFAULT '[]',
+            next_cursor TEXT,
+            cached_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, tweet_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_cache_expires ON thread_cache(expires_at);
+
+        CREATE TABLE IF NOT EXISTS profile_cache (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            handle_lower TEXT NOT NULL,
+            profile_json TEXT NOT NULL,
+            post_ids_json TEXT NOT NULL DEFAULT '[]',
+            next_cursor TEXT,
+            cached_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, handle_lower)
+        );
+        CREATE INDEX IF NOT EXISTS idx_profile_cache_expires ON profile_cache(expires_at);
+        """,
+    ),
 ]
 
 

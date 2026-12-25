@@ -94,10 +94,10 @@ def test_v1_to_v2_sqlite_migration_preserves_existing_data(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    # Initializing Database runs migrations 2, 3, 4, and 5 automatically
+    # Initializing Database runs migrations 2, 3, 4, 5, and 6 automatically
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions == [1, 2, 3, 4, 5]
+    assert versions == [1, 2, 3, 4, 5, 6]
 
     user_row = db.fetch_one("SELECT * FROM users WHERE id = 'u1'")
     assert user_row is not None

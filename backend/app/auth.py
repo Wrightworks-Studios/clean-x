@@ -27,6 +27,30 @@ _ph = PasswordHasher()
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,47}$")
 _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 _LEGACY_SESSION_COOKIE_NAMES = ("x_curator_session",)
+_ACTIVITY_TOUCH_INTERVAL_SECONDS = 300.0
+_activity_touch_lock = threading.Lock()
+_activity_last_touched: dict[tuple[str, str], float] = {}
+
+
+def touch_user_activity(db: Database, user_id: str, *, force: bool = False) -> None:
+    """Throttled update of users.last_active_at so background refresh skips abandoned accounts."""
+    now_mono = time.monotonic()
+    cache_key = (str(db.db_path), user_id)
+    with _activity_touch_lock:
+        prev = _activity_last_touched.get(cache_key)
+        if not force and prev is not None and (now_mono - prev) < _ACTIVITY_TOUCH_INTERVAL_SECONDS:
+            return
+        if len(_activity_last_touched) > 4096:
+            _activity_last_touched.clear()
+        _activity_last_touched[cache_key] = now_mono
+    try:
+        with db.write() as conn:
+            conn.execute(
+                "UPDATE users SET last_active_at = ? WHERE id = ?",
+                (utc_now_iso(), user_id),
+            )
+    except Exception:
+        pass
 
 
 def is_trusted_proxy_peer(peer_host: str | None, forwarded_allow_ips: str) -> bool:
@@ -208,6 +232,11 @@ def user_row_to_public(row: dict[str, Any]) -> UserPublic:
         muted_handles=_parse_json_list(row.get("muted_handles_json")),
         muted_keywords=_parse_json_list(row.get("muted_keywords_json")),
         auto_refresh_minutes=int(row.get("auto_refresh_minutes") or 0),
+        last_active_at=row.get("last_active_at"),
+        bg_refresh_last_run_at=row.get("bg_refresh_last_run_at"),
+        bg_refresh_status=row.get("bg_refresh_status"),
+        bg_refresh_note=row.get("bg_refresh_note"),
+        bg_refresh_backoff_until=row.get("bg_refresh_backoff_until"),
         filter_comments=bool(row.get("filter_comments", 1)),
         infinite_scroll=bool(row.get("infinite_scroll", 1)),
         theme=row.get("theme") or "lights-out",
@@ -313,6 +342,7 @@ def create_session(
                 get_client_ip(request)[:64],
             ),
         )
+        conn.execute("UPDATE users SET last_active_at = ? WHERE id = ?", (now_iso, user_id))
 
     response.set_cookie(
         key=settings.session_cookie_name,
@@ -485,13 +515,18 @@ def resolve_optional_user(request: Request) -> dict[str, Any] | None:
     if auth_header:
         user = _resolve_bearer_user(db, auth_header)
         if user is not None:
+            touch_user_activity(db, user["id"])
             return user
 
     user = _resolve_session_user(db, settings, request)
     if user is not None:
+        touch_user_activity(db, user["id"])
         return user
 
-    return _resolve_forward_auth_user(db, settings, request)
+    user = _resolve_forward_auth_user(db, settings, request)
+    if user is not None:
+        touch_user_activity(db, user["id"])
+    return user
 
 
 def get_current_user(request: Request) -> dict[str, Any]:

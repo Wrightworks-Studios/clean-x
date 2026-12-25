@@ -31,6 +31,11 @@ export interface UserPublic {
   muted_handles: string[];
   muted_keywords: string[];
   auto_refresh_minutes: number;
+  last_active_at?: string | null;
+  bg_refresh_last_run_at?: string | null;
+  bg_refresh_status?: string | null;
+  bg_refresh_note?: string | null;
+  bg_refresh_backoff_until?: string | null;
   filter_comments: boolean;
   infinite_scroll: boolean;
   theme: ThemeMode;
@@ -387,6 +392,19 @@ export interface ThreadScoreEvent {
   total?: number;
   updates?: Record<string, ThreadScoreUpdateEntry>;
   seq: number;
+}
+
+export interface ScoresBatchEvent {
+  source?: string;
+  job_id?: string | null;
+  feed_type?: FeedType | string;
+  tweet_id?: string;
+  completed?: number;
+  total?: number;
+  scored?: number;
+  cache_hits?: number;
+  model?: string | null;
+  updates: Record<string, ThreadScoreUpdateEntry>;
 }
 
 export interface InviteRecord {

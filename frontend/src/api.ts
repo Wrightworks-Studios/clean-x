@@ -46,6 +46,7 @@ export interface UserSettingsResponse {
   usage: UsageStats;
   household_usage_summary: UsageStats;
   allow_local_browser_cookies: boolean;
+  allow_background_refresh?: boolean;
 }
 
 export interface AdminJevSettingsResponse {
@@ -177,8 +178,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
-  getThread: (tweetId: string, cursor?: string) =>
-    apiFetch<{
+  getThread: (tweetId: string, cursor?: string, force = false) => {
+    const qs = new URLSearchParams();
+    if (cursor) qs.set("cursor", cursor);
+    if (force) qs.set("force", "true");
+    const query = qs.toString();
+    return apiFetch<{
       tweet_id: string;
       focal_tweet_id: string;
       tweets: CuratedTweet[];
@@ -186,9 +191,10 @@ export const api = {
       next_cursor: string | null;
       filter_comments: boolean;
       reply_scoring: ThreadReplyScoringInfo;
-    }>(
-      `/api/twitter/tweet/${encodeURIComponent(tweetId)}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`
-    ),
+      cached?: boolean;
+      cached_at?: string | null;
+    }>(`/api/twitter/tweet/${encodeURIComponent(tweetId)}${query ? `?${query}` : ""}`);
+  },
   scoreThreadReplies: (tweetId: string, tweetIds: string[]) =>
     apiFetch<{
       tweet_id: string;
@@ -198,15 +204,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ tweet_ids: tweetIds }),
     }),
-  getAuthorProfile: (handle: string, cursor?: string) =>
-    apiFetch<{
+  getAuthorProfile: (handle: string, cursor?: string, force = false) => {
+    const qs = new URLSearchParams();
+    if (cursor) qs.set("cursor", cursor);
+    if (force) qs.set("force", "true");
+    const query = qs.toString();
+    return apiFetch<{
       profile: UserProfileData | null;
       tweets: CuratedTweet[];
       filters?: FilterRule[];
       next_cursor: string | null;
+      cached?: boolean;
+      cached_at?: string | null;
     }>(
-      `/api/twitter/user/${encodeURIComponent(handle.replace(/^@/, ""))}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`
-    ),
+      `/api/twitter/user/${encodeURIComponent(handle.replace(/^@/, ""))}${query ? `?${query}` : ""}`
+    );
+  },
   searchTweets: (q: string, type = "top", score = true) =>
     apiFetch<{ query: string; type: string; tweets: CuratedTweet[]; filters: FilterRule[] }>(
       `/api/twitter/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&score=${score}`

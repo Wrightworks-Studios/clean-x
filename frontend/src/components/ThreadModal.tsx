@@ -7,6 +7,7 @@ import {
   EyeOff,
   Filter,
   Loader2,
+  RefreshCw,
   Shield,
   ShieldOff,
   Sparkles,
@@ -16,6 +17,8 @@ import type { CuratedTweet, FilterRule, PeekMode, ThreadScoreEvent } from "../ty
 import { evaluateThread, evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { tweetUrl } from "../utils/format";
+import { threadClientCache } from "../utils/feedState";
+import { VideoSurfaceProvider } from "../utils/videoAutoplay";
 import { TweetCard } from "./TweetCard";
 
 interface ThreadModalProps {
@@ -51,6 +54,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
   const [focalTweetId, setFocalTweetId] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [togglingComments, setTogglingComments] = useState(false);
   const [scoringProgress, setScoringProgress] = useState<{ completed: number; total: number } | null>(null);
@@ -78,43 +82,78 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [tweetId, onClose]);
 
-  useEffect(() => {
-    if (!tweetId) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setTweets([]);
-    setFocalTweetId(tweetId);
-    setNextCursor(null);
-    setScoringProgress(null);
-    setDeferredReplyIds([]);
+  const fetchThreadData = useCallback(
+    async (id: string, force = false, isCancelled?: () => boolean) => {
+      if (!force) {
+        const cached = threadClientCache.get(id);
+        if (cached) {
+          setTweets(cached.tweets);
+          setFocalTweetId(cached.focalTweetId);
+          setNextCursor(cached.nextCursor);
+          setDeferredReplyIds(cached.deferredReplyIds);
+          setError(null);
+          setLoading(false);
+          setScoringProgress(null);
+          return;
+        }
+      }
 
-    api
-      .getThread(tweetId)
-      .then((res) => {
-        if (cancelled) return;
+      if (force) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setTweets([]);
+        setFocalTweetId(id);
+        setNextCursor(null);
+        setDeferredReplyIds([]);
+      }
+      setError(null);
+      setScoringProgress(null);
+
+      try {
+        const res = await api.getThread(id, undefined, force);
+        if (isCancelled?.()) return;
+        const resolvedFocal = res.focal_tweet_id || id;
+        const deferred = res.reply_scoring?.deferred_reply_ids || [];
         setTweets(res.tweets);
-        setFocalTweetId(res.focal_tweet_id || tweetId);
+        setFocalTweetId(resolvedFocal);
         setNextCursor(res.next_cursor);
-        setDeferredReplyIds(res.reply_scoring?.deferred_reply_ids || []);
+        setDeferredReplyIds(deferred);
+        threadClientCache.set(id, {
+          tweetId: id,
+          focalTweetId: resolvedFocal,
+          tweets: res.tweets,
+          nextCursor: res.next_cursor,
+          deferredReplyIds: deferred,
+        });
         if (res.reply_scoring && res.reply_scoring.pending_async > 0) {
           setScoringProgress({
             completed: 0,
             total: res.reply_scoring.pending_async,
           });
         }
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : "Failed to load thread");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      } catch (err) {
+        if (!isCancelled?.()) {
+          setError(err instanceof ApiError ? err.message : "Failed to load thread");
+        }
+      } finally {
+        if (!isCancelled?.()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    []
+  );
 
+  useEffect(() => {
+    if (!tweetId) return;
+    let cancelled = false;
+    void fetchThreadData(tweetId, false, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [tweetId]);
+  }, [tweetId, fetchThreadData]);
 
   // Apply real-time SSE score updates for this thread's replies
   useEffect(() => {
@@ -129,8 +168,8 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
 
     if (threadScoreEvent.updates && Object.keys(threadScoreEvent.updates).length > 0) {
       const updates = threadScoreEvent.updates;
-      setTweets((prev) =>
-        prev.map((t) => {
+      setTweets((prev) => {
+        const updated = prev.map((t) => {
           const patch = updates[t.id];
           if (!patch) return t;
           return {
@@ -139,8 +178,13 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
             local_reasons: patch.local_reasons,
             matches: patch.matches,
           };
-        })
-      );
+        });
+        const existingCache = threadClientCache.get(tweetId);
+        if (existingCache) {
+          threadClientCache.set(tweetId, { ...existingCache, tweets: updated });
+        }
+        return updated;
+      });
     }
 
     if (threadScoreEvent.kind === "update") {
@@ -167,9 +211,19 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
       const nextTweets = [...tweets, ...added];
       setTweets(nextTweets);
       setNextCursor(res.next_cursor);
+      const nextDeferred = res.reply_scoring?.deferred_reply_ids?.length
+        ? Array.from(new Set([...deferredReplyIds, ...res.reply_scoring.deferred_reply_ids]))
+        : deferredReplyIds;
       if (res.reply_scoring?.deferred_reply_ids?.length) {
-        setDeferredReplyIds((prev) => Array.from(new Set([...prev, ...res.reply_scoring.deferred_reply_ids!])));
+        setDeferredReplyIds(nextDeferred);
       }
+      threadClientCache.set(tweetId, {
+        tweetId,
+        focalTweetId: focalTweetId || tweetId,
+        tweets: nextTweets,
+        nextCursor: res.next_cursor,
+        deferredReplyIds: nextDeferred,
+      });
       if (res.reply_scoring && res.reply_scoring.pending_async > 0) {
         setScoringProgress({
           completed: 0,
@@ -183,7 +237,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
     } finally {
       setLoadingMore(false);
     }
-  }, [tweetId, nextCursor, loadingMore, tweets, filters, localPrefs, filterComments, replyPeekMode]);
+  }, [tweetId, focalTweetId, nextCursor, loadingMore, tweets, deferredReplyIds, filters, localPrefs, filterComments, replyPeekMode]);
 
   const handleScoreDeferredReplies = async () => {
     if (!tweetId || scoringMoreReplies || deferredReplyIds.length === 0) return;
@@ -296,6 +350,17 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
                 <span>Filter replies: {filterComments ? "On" : "Off"}</span>
               </button>
 
+              <button
+                type="button"
+                disabled={loading || refreshing}
+                onClick={() => tweetId && void fetchThreadData(tweetId, true)}
+                aria-label="Refresh thread"
+                title="Force refresh conversation from X"
+                className="min-h-[36px] min-w-[36px] p-2 rounded-full xc-hover xc-muted hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-[#1d9bf0]" : ""}`} />
+              </button>
+
               {root && (
                 <a
                   href={tweetUrl(root.author.screenName, root.id)}
@@ -316,6 +381,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
           ref={scrollContainerRef}
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav md:pb-8"
         >
+          <VideoSurfaceProvider surface="modal" scrollRootRef={scrollContainerRef}>
           {loading ? (
             <div className="py-16 text-center xc-muted text-sm">Loading conversation…</div>
           ) : error ? (
@@ -502,6 +568,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
             )}
             </div>
           )}
+          </VideoSurfaceProvider>
         </div>
       </div>
     </div>

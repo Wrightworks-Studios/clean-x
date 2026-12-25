@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -15,8 +16,10 @@ from fastapi import HTTPException, status
 from .config import Settings
 from .crypto import CryptoManager
 from .db import Database, utc_now_iso
+from .twitter_inprocess import InProcessTwitterPool
 
 logger = logging.getLogger(__name__)
+_bg_fetch_var: contextvars.ContextVar[bool] = contextvars.ContextVar("_cleanx_bg_fetch", default=False)
 
 # Explicit allowlist of strictly read-only twitter-cli commands.
 ALLOWED_READ_SUBCOMMANDS = frozenset(
@@ -336,12 +339,57 @@ def parse_twitter_cli_json(stdout: str, stderr: str = "", returncode: int = 0) -
 
 
 class TwitterService:
-    """Executes strictly read-only twitter-cli commands per user and caches tweets in SQLite."""
+    """Executes strictly read-only twitter-cli operations per user (in-process with isolated sessions) and caches tweets in SQLite."""
 
-    def __init__(self, settings: Settings, db: Database, crypto: CryptoManager) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        crypto: CryptoManager,
+        *,
+        inprocess_pool: InProcessTwitterPool | None = None,
+    ) -> None:
         self.settings = settings
         self.db = db
         self.crypto = crypto
+        self.inprocess_pool = inprocess_pool or InProcessTwitterPool()
+        # Lightweight per-(user_id, handle_lower) rest_id hint to avoid duplicate UserByScreenName calls
+        self._handle_rest_ids: dict[tuple[str, str], tuple[str, float]] = {}
+
+    def close(self) -> None:
+        self.inprocess_pool.close()
+
+    def invalidate_user_session(self, user_id: str) -> None:
+        self.inprocess_pool.invalidate_user(user_id)
+        for key in [k for k in self._handle_rest_ids.keys() if k[0] == user_id]:
+            self._handle_rest_ids.pop(key, None)
+
+    def _resolve_user_creds_for_inprocess(self, user: dict[str, Any]) -> tuple[dict[str, str] | None, bool]:
+        """Return (creds_dict, used_local_browser) for in-process execution, or raise 400 if disconnected."""
+        enc = user.get("x_cookies_enc")
+        if enc:
+            creds = self.crypto.decrypt_json(enc)
+            if creds.get("auth_token") and creds.get("ct0"):
+                out: dict[str, str] = {
+                    "auth_token": str(creds["auth_token"]),
+                    "ct0": str(creds["ct0"]),
+                }
+                if creds.get("cookie_string"):
+                    out["cookie_string"] = str(creds["cookie_string"])
+                return out, False
+
+        if self.settings.allow_local_browser_cookies and user.get("x_use_local_browser"):
+            browser = (user.get("x_local_browser") or self.settings.default_twitter_browser or "brave").strip().lower()
+            if browser in _ALLOWED_BROWSERS:
+                extracted = self.inprocess_pool.get_or_extract_local_browser_cookies(user["id"], browser)
+                if extracted:
+                    return extracted, True
+                return None, True
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your X.com account is not connected yet. Add your X cookies in Settings → X Account.",
+        )
 
     def _build_env_for_user(self, user: dict[str, Any]) -> dict[str, str]:
         env = {
@@ -374,7 +422,7 @@ class TwitterService:
             detail="Your X.com account is not connected yet. Add your X cookies in Settings → X Account.",
         )
 
-    async def _run_cli(self, user: dict[str, Any], args: list[str], timeout: float = 45.0) -> dict[str, Any]:
+    async def _run_subprocess_cli(self, user: dict[str, Any], args: list[str], timeout: float = 45.0) -> dict[str, Any]:
         if not args or args[0] not in ALLOWED_READ_SUBCOMMANDS:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -411,6 +459,39 @@ class TwitterService:
         stderr = stderr_b.decode("utf-8", errors="replace")
         return parse_twitter_cli_json(stdout, stderr, proc.returncode or 0)
 
+    async def _run_cli(self, user: dict[str, Any], args: list[str], timeout: float = 45.0) -> dict[str, Any]:
+        if not args or args[0] not in ALLOWED_READ_SUBCOMMANDS:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only read-only X.com commands are permitted in Clean-X.",
+            )
+
+        if self.settings.twitter_in_process:
+            creds, used_local_browser = self._resolve_user_creds_for_inprocess(user)
+            if creds is not None:
+                profile_hint: str | None = None
+                if args[0] == "user-posts" and len(args) > 1:
+                    h_key = (user["id"], args[1].strip().lstrip("@").lower())
+                    cached_hint = self._handle_rest_ids.get(h_key)
+                    if cached_hint and (datetime.now(timezone.utc).timestamp() - cached_hint[1]) <= max(
+                        60, self.settings.profile_cache_ttl_seconds
+                    ):
+                        profile_hint = cached_hint[0]
+                is_bg = _bg_fetch_var.get()
+                return await self.inprocess_pool.execute_read_command(
+                    user_id=user["id"],
+                    creds=creds,
+                    args=args,
+                    timeout=timeout,
+                    max_retries_override=0 if is_bg else None,
+                    profile_user_id_hint=profile_hint,
+                )
+            if used_local_browser:
+                # Clean fallback to allowlisted subprocess ONLY for local browser cookie extraction
+                return await self._run_subprocess_cli(user, args, timeout=timeout)
+
+        return await self._run_subprocess_cli(user, args, timeout=timeout)
+
     def save_user_credentials(
         self,
         user_id: str,
@@ -438,11 +519,14 @@ class TwitterService:
                 conn.execute(
                     """
                     UPDATE users
-                    SET x_cookies_enc = NULL, x_use_local_browser = 1, x_local_browser = ?, updated_at = ?
+                    SET x_cookies_enc = NULL, x_use_local_browser = 1, x_local_browser = ?,
+                        bg_refresh_status = NULL, bg_refresh_note = NULL, bg_refresh_backoff_until = NULL,
+                        updated_at = ?
                     WHERE id = ?
                     """,
                     (browser, now, user_id),
                 )
+            self.invalidate_user_session(user_id)
             return
 
         creds = normalize_x_credentials(auth_token=auth_token, ct0=ct0, cookie_string=cookie_string)
@@ -451,11 +535,14 @@ class TwitterService:
             conn.execute(
                 """
                 UPDATE users
-                SET x_cookies_enc = ?, x_use_local_browser = 0, x_local_browser = NULL, updated_at = ?
+                SET x_cookies_enc = ?, x_use_local_browser = 0, x_local_browser = NULL,
+                    bg_refresh_status = NULL, bg_refresh_note = NULL, bg_refresh_backoff_until = NULL,
+                    updated_at = ?
                 WHERE id = ?
                 """,
                 (encrypted, now, user_id),
             )
+        self.invalidate_user_session(user_id)
 
     def clear_user_credentials(self, user_id: str) -> None:
         now = utc_now_iso()
@@ -465,11 +552,14 @@ class TwitterService:
                 UPDATE users
                 SET x_cookies_enc = NULL, x_use_local_browser = 0, x_local_browser = NULL,
                     x_screen_name = NULL, x_display_name = NULL, x_profile_image_url = NULL,
-                    x_connected_at = NULL, updated_at = ?
+                    x_connected_at = NULL,
+                    bg_refresh_status = NULL, bg_refresh_note = NULL, bg_refresh_backoff_until = NULL,
+                    updated_at = ?
                 WHERE id = ?
                 """,
                 (now, user_id),
             )
+        self.invalidate_user_session(user_id)
 
     async def test_connection(self, user: dict[str, Any]) -> dict[str, Any]:
         result = await self._run_cli(user, ["status", "--json"])
@@ -626,6 +716,7 @@ class TwitterService:
         count: int | None = None,
         cursor: str | None = None,
         force: bool = False,
+        background: bool = False,
     ) -> tuple[list[dict[str, Any]], str | None]:
         if feed_type not in {"for-you", "following", "bookmarks"}:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid feed type")
@@ -649,7 +740,12 @@ class TwitterService:
         if clean_cursor:
             args.append(f"--cursor={clean_cursor}")
 
-        res = await self._run_cli(user, args)
+        token = _bg_fetch_var.set(True) if background else None
+        try:
+            res = await self._run_cli(user, args)
+        finally:
+            if token is not None:
+                _bg_fetch_var.reset(token)
         raw_tweets = res.get("data") if isinstance(res.get("data"), list) else []
         next_cursor = (res.get("pagination") or {}).get("nextCursor")
         tweets = self.cache_tweets(
@@ -696,7 +792,213 @@ class TwitterService:
         data = res.get("data")
         if not isinstance(data, dict):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User @{clean} not found")
+        rest_id = str(data.get("id") or "").strip()
+        if rest_id:
+            self._handle_rest_ids[(user["id"], clean.lower())] = (
+                rest_id,
+                datetime.now(timezone.utc).timestamp(),
+            )
         return data
+
+    def get_cached_thread(
+        self,
+        user_id: str,
+        tweet_id: str,
+        *,
+        min_replies: int = 1,
+    ) -> tuple[list[dict[str, Any]], str | None, str] | None:
+        """Return short-TTL cached thread for `(user_id, tweet_id)` strictly scoped via `user_seen_tweets`."""
+        if self.settings.thread_cache_ttl_seconds <= 0:
+            return None
+        clean_id = tweet_id.strip()
+        if not _TWEET_ID_RE.match(clean_id):
+            return None
+        now = utc_now_iso()
+        row = self.db.fetch_one(
+            """
+            SELECT max_replies, tweet_ids_json, next_cursor, cached_at, expires_at
+            FROM thread_cache
+            WHERE user_id = ? AND tweet_id = ? AND expires_at > ?
+            """,
+            (user_id, clean_id, now),
+        )
+        if not row or int(row.get("max_replies") or 0) < min_replies:
+            return None
+        try:
+            tweet_ids = [str(tid) for tid in json.loads(row["tweet_ids_json"]) if tid]
+        except Exception:
+            return None
+        if not tweet_ids:
+            return None
+
+        ph = ",".join("?" for _ in tweet_ids)
+        tweet_rows = self.db.fetch_all(
+            f"""
+            SELECT t.id, t.data_json
+            FROM tweets t
+            JOIN user_seen_tweets ust
+              ON ust.tweet_id = t.id AND ust.user_id = ? AND ust.parent_tweet_id = ?
+            WHERE t.id IN ({ph})
+            """,
+            (user_id, clean_id, *tweet_ids),
+        )
+        by_id: dict[str, dict[str, Any]] = {}
+        for tr in tweet_rows:
+            try:
+                by_id[tr["id"]] = json.loads(tr["data_json"])
+            except json.JSONDecodeError:
+                continue
+        ordered = [by_id[tid] for tid in tweet_ids if tid in by_id]
+        if not ordered:
+            return None
+        return ordered, row.get("next_cursor"), str(row["cached_at"])
+
+    def save_cached_thread(
+        self,
+        user_id: str,
+        tweet_id: str,
+        tweets: list[dict[str, Any]],
+        *,
+        max_replies: int,
+        next_cursor: str | None,
+    ) -> None:
+        if self.settings.thread_cache_ttl_seconds <= 0 or not tweets:
+            return
+        clean_id = tweet_id.strip()
+        if not _TWEET_ID_RE.match(clean_id):
+            return
+        tweet_ids = [str(t["id"]) for t in tweets if isinstance(t, dict) and t.get("id")]
+        if not tweet_ids:
+            return
+        now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+        cached_at = now_dt.isoformat().replace("+00:00", "Z")
+        expires_at = (now_dt + timedelta(seconds=self.settings.thread_cache_ttl_seconds)).isoformat().replace(
+            "+00:00", "Z"
+        )
+        with self.db.write() as conn:
+            conn.execute("DELETE FROM thread_cache WHERE expires_at <= ?", (cached_at,))
+            conn.execute(
+                """
+                INSERT INTO thread_cache (
+                    user_id, tweet_id, max_replies, tweet_ids_json, next_cursor, cached_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, tweet_id) DO UPDATE SET
+                    max_replies = excluded.max_replies,
+                    tweet_ids_json = excluded.tweet_ids_json,
+                    next_cursor = excluded.next_cursor,
+                    cached_at = excluded.cached_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    user_id,
+                    clean_id,
+                    max(1, int(max_replies)),
+                    json.dumps(tweet_ids),
+                    next_cursor,
+                    cached_at,
+                    expires_at,
+                ),
+            )
+
+    def get_cached_profile(
+        self,
+        user_id: str,
+        handle: str,
+        *,
+        min_count: int = 1,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], str | None, str] | None:
+        """Return short-TTL cached `(profile, posts, next_cursor, cached_at)` strictly scoped to `user_id`."""
+        if self.settings.profile_cache_ttl_seconds <= 0:
+            return None
+        clean = handle.strip().lstrip("@").lower()
+        if not _HANDLE_RE.match(clean):
+            return None
+        now = utc_now_iso()
+        row = self.db.fetch_one(
+            """
+            SELECT profile_json, post_ids_json, next_cursor, cached_at, expires_at
+            FROM profile_cache
+            WHERE user_id = ? AND handle_lower = ? AND expires_at > ?
+            """,
+            (user_id, clean, now),
+        )
+        if not row:
+            return None
+        try:
+            profile = json.loads(row["profile_json"])
+            post_ids = [str(pid) for pid in json.loads(row["post_ids_json"]) if pid]
+        except Exception:
+            return None
+        if not isinstance(profile, dict):
+            return None
+        if not post_ids:
+            return profile, [], row.get("next_cursor"), str(row["cached_at"])
+        if len(post_ids) < min_count and row.get("next_cursor"):
+            return None
+
+        ph = ",".join("?" for _ in post_ids)
+        tweet_rows = self.db.fetch_all(
+            f"""
+            SELECT DISTINCT t.id, t.data_json
+            FROM tweets t
+            JOIN user_seen_tweets ust ON ust.tweet_id = t.id AND ust.user_id = ?
+            WHERE t.id IN ({ph})
+            """,
+            (user_id, *post_ids),
+        )
+        by_id: dict[str, dict[str, Any]] = {}
+        for tr in tweet_rows:
+            try:
+                by_id[tr["id"]] = json.loads(tr["data_json"])
+            except json.JSONDecodeError:
+                continue
+        ordered = [by_id[pid] for pid in post_ids if pid in by_id]
+        return profile, ordered, row.get("next_cursor"), str(row["cached_at"])
+
+    def save_cached_profile(
+        self,
+        user_id: str,
+        handle: str,
+        profile: dict[str, Any],
+        posts: list[dict[str, Any]],
+        *,
+        next_cursor: str | None,
+    ) -> None:
+        if self.settings.profile_cache_ttl_seconds <= 0 or not isinstance(profile, dict):
+            return
+        clean = handle.strip().lstrip("@").lower()
+        if not _HANDLE_RE.match(clean):
+            return
+        post_ids = [str(p["id"]) for p in posts if isinstance(p, dict) and p.get("id")]
+        now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+        cached_at = now_dt.isoformat().replace("+00:00", "Z")
+        expires_at = (now_dt + timedelta(seconds=self.settings.profile_cache_ttl_seconds)).isoformat().replace(
+            "+00:00", "Z"
+        )
+        with self.db.write() as conn:
+            conn.execute("DELETE FROM profile_cache WHERE expires_at <= ?", (cached_at,))
+            conn.execute(
+                """
+                INSERT INTO profile_cache (
+                    user_id, handle_lower, profile_json, post_ids_json, next_cursor, cached_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, handle_lower) DO UPDATE SET
+                    profile_json = excluded.profile_json,
+                    post_ids_json = excluded.post_ids_json,
+                    next_cursor = excluded.next_cursor,
+                    cached_at = excluded.cached_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    user_id,
+                    clean,
+                    json.dumps(profile, ensure_ascii=False),
+                    json.dumps(post_ids),
+                    next_cursor,
+                    cached_at,
+                    expires_at,
+                ),
+            )
 
     async def fetch_user_posts(
         self,

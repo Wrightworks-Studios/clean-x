@@ -60,7 +60,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   const ThemeIcon = theme === "lights-out" ? Moon : theme === "dim" ? Sunset : Sun;
 
   return (
-    <aside className="hidden md:flex flex-col justify-between sticky top-0 h-screen w-[72px] xl:w-[248px] px-2 xl:px-4 py-3 shrink-0 border-r xc-border">
+    <aside className="hidden md:flex flex-col justify-between sticky top-0 h-[100dvh] self-start overflow-y-auto overscroll-contain xc-subtle-scroll w-[72px] xl:w-[248px] px-2 xl:px-4 py-3 shrink-0 border-r xc-border">
       <div className="flex flex-col gap-1">
         {/* Brand Logo */}
         <button

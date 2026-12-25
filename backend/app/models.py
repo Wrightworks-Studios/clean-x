@@ -37,6 +37,11 @@ class UserPublic(BaseModel):
     muted_handles: list[str] = Field(default_factory=list)
     muted_keywords: list[str] = Field(default_factory=list)
     auto_refresh_minutes: int = 0
+    last_active_at: str | None = None
+    bg_refresh_last_run_at: str | None = None
+    bg_refresh_status: str | None = None
+    bg_refresh_note: str | None = None
+    bg_refresh_backoff_until: str | None = None
     filter_comments: bool = True
     infinite_scroll: bool = True
     theme: str = "lights-out"

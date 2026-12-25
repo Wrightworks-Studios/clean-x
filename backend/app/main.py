@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -13,6 +14,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__
 from .auth import AuthRateLimiter, is_trusted_proxy_peer
+from .background_refresh import BackgroundRefreshScheduler
 from .config import Settings, load_settings
 from .crypto import CryptoManager
 from .db import Database
@@ -38,6 +40,7 @@ DEFAULT_CSP = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob: https://pbs.twimg.com https://abs.twimg.com https://ton.twimg.com; "
+    "media-src 'self' https://video.twimg.com; "
     "font-src 'self' data:; "
     "connect-src 'self'; "
     "manifest-src 'self'; "
@@ -141,6 +144,24 @@ def create_app(
     )
     twitter_service = TwitterService(cfg, db, crypto)
     oidc_client = OIDCClient(cfg, http_client=oidc_http_client)
+    background_refresh = BackgroundRefreshScheduler(
+        cfg,
+        db,
+        twitter_service,
+        filter_engine,
+        events,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        background_refresh.start()
+        try:
+            yield
+        finally:
+            await background_refresh.stop()
+            await jev_client.aclose()
+            await filter_engine.aclose()
+            twitter_service.close()
 
     app = FastAPI(
         title="Clean-X",
@@ -148,6 +169,7 @@ def create_app(
         docs_url="/api/docs" if cfg.enable_api_docs else None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if cfg.enable_api_docs else None,
+        lifespan=lifespan,
     )
 
     app.state.settings = cfg
@@ -159,6 +181,7 @@ def create_app(
     app.state.filter_engine = filter_engine
     app.state.twitter = twitter_service
     app.state.oidc = oidc_client
+    app.state.background_refresh = background_refresh
     app.state.auth_rate_limiter = AuthRateLimiter()
 
     app.add_middleware(

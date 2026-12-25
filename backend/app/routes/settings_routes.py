@@ -48,6 +48,7 @@ def get_user_settings(
         "usage": engine.get_usage_stats(user_id=user["id"]),
         "household_usage_summary": engine.get_usage_stats(user_id=None),
         "allow_local_browser_cookies": settings.allow_local_browser_cookies,
+        "allow_background_refresh": settings.allow_background_refresh,
     }
 
 
@@ -91,8 +92,18 @@ def update_user_settings(
         values.append(json.dumps(kws, ensure_ascii=False))
 
     if "auto_refresh_minutes" in updates and updates["auto_refresh_minutes"] is not None:
+        minutes_val = int(updates["auto_refresh_minutes"])
         fields.append("auto_refresh_minutes = ?")
-        values.append(int(updates["auto_refresh_minutes"]))
+        values.append(minutes_val)
+        fields.append("last_active_at = ?")
+        values.append(utc_now_iso())
+        fields.append("bg_refresh_backoff_until = NULL")
+        if minutes_val <= 0:
+            fields.append("bg_refresh_status = NULL")
+            fields.append("bg_refresh_note = NULL")
+        elif user.get("bg_refresh_status") in {"paused_inactive", "rate_limited", "error"}:
+            fields.append("bg_refresh_status = NULL")
+            fields.append("bg_refresh_note = NULL")
 
     if "filter_comments" in updates and updates["filter_comments"] is not None:
         fields.append("filter_comments = ?")

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -19,7 +20,7 @@ from .crypto import CryptoManager
 from .db import Database, utc_now_iso
 from .events import EventBus
 from .jev_client import JevAPIError, JevClient, build_tweet_state
-from .media_utils import fetch_and_prepare_tweet_images, tweet_has_media
+from .media_utils import MEDIA_FETCH_TIMEOUT_SECONDS, fetch_and_prepare_tweet_images, tweet_has_media
 
 logger = logging.getLogger(__name__)
 
@@ -221,30 +222,36 @@ PRESET_BY_KEY = {p["preset_key"]: p for p in STARTER_PRESETS}
 # Digest metadata questions (bundled in the same /v1/systemone call per tweet!)
 DIGEST_TOPIC_QUESTION: dict[str, Any] = {
     "type": "choice",
-    "instructions": (
-        "Which primary domain does this tweet (including `quoted_tweet` if present) belong to?"
-    ),
+    "instructions": "Primary domain of this tweet (including `quoted_tweet`)?",
     "criteria": {
-        "ai": "Artificial intelligence, LLMs, machine learning models, AI research, AI agents, inference hardware/GPUs, or AI companies and launches",
-        "tech": "Software engineering, developer tools, operating systems, cloud infrastructure, cybersecurity, consumer tech, robotics, or startups (non-AI primary focus)",
-        "markets": "Financial markets, stocks, equities, macroeconomics, interest rates, earnings, venture capital, M&A, commodities, or economic policy",
-        "other": "Personal updates, entertainment, sports, politics, memes, lifestyle, or anything outside AI, tech, and financial markets",
+        "ai": "AI/LLMs, ML models, agents, AI research, GPUs/inference, or AI launches",
+        "tech": "Software engineering, dev tools, OS, cloud, security, hardware, robotics, or non-AI startups",
+        "markets": "Stocks, equities, macro, rates, earnings, VC, M&A, commodities, or economic policy",
+        "other": "Personal, entertainment, sports, politics, memes, lifestyle, or outside AI/tech/markets",
     },
 }
 
 DIGEST_SIGNAL_QUESTION: dict[str, Any] = {
     "type": "score",
     "instructions": (
-        "Rate the informational signal value of this tweet (considering `tweet.text`, `author`, and `quoted_tweet`) "
-        "for a busy reader tracking meaningful AI, tech, and market developments."
+        "Rate informational signal (`tweet.text`, `author`, `quoted_tweet`) "
+        "for tracking meaningful AI, tech, and market news."
     ),
     "criteria": [
-        "Noise, meme, joke, casual banter, self-promo fluff, outrage bait, or vague reaction with no concrete information",
-        "Mildly interesting opinion, brief reaction, or minor commentary without primary facts, data, or broad significance",
-        "Substantive technical insight, useful tool or repo, concrete benchmark/data point, or notable product/company update",
-        "Major product or model release, significant research paper/breakthrough, breaking industry news, major earnings/macro development, or authoritative primary-source announcement",
+        "Noise, meme, joke, banter, self-promo, outrage, or vague reaction",
+        "Mild opinion or brief reaction without concrete facts or data",
+        "Substantive technical insight, useful tool/repo, benchmark, or notable product update",
+        "Major model/product launch, breakthrough paper, breaking news, major earnings/macro, or primary announcement",
     ],
 }
+
+# Read-only fallback hashes so scores cached prior to prompt tightening stay 100% warm
+_LEGACY_DIGEST_TOPIC_HASH = "digest_topic_85615a6bf3011ffc"
+_LEGACY_DIGEST_SIGNAL_HASH = "digest_signal_fe475cbf2c7e2fac"
+
+# Progressive SSE batching thresholds
+SSE_SCORE_BATCH_SIZE = 4
+SSE_SCORE_FLUSH_INTERVAL_SECONDS = 0.30
 
 
 def canonical_json(obj: Any) -> str:
@@ -286,19 +293,14 @@ def build_noul_question(
     if include_media:
         instructions = (
             f"{clean_prompt} "
-            "Evaluate all relevant fields in state: `author.name`, `author.handle`, `tweet.text`, "
-            "`tweet.lang`, `quoted_tweet` (when present), AND any attached images or video thumbnails "
-            "in `media` (when present). Consider both the post text/author metadata (including "
-            "identity, username, origin, or style) and what is visually depicted or written inside "
-            "the attached image(s) in `media`."
+            "Check `tweet.text`, `tweet.lang`, `quoted_tweet`, `author.name`, `author.handle`, "
+            "and attached `media` images/text."
         )
     else:
         instructions = (
             f"{clean_prompt} "
-            "Evaluate all relevant fields in state: `author.name`, `author.handle`, `tweet.text`, "
-            "`tweet.lang`, and `quoted_tweet` (when present). Whenever the rule concerns the poster's "
-            "identity, username, origin, language, or style, weigh `author.name` and `author.handle` "
-            "alongside the post content."
+            "Check `tweet.text`, `tweet.lang`, `quoted_tweet`, `author.name`, and `author.handle` "
+            "(weigh author identity/origin when relevant)."
         )
 
     question: dict[str, Any] = {
@@ -307,15 +309,9 @@ def build_noul_question(
     }
     criteria: dict[str, Any] = {}
     if clean_examples:
-        criteria["true"] = {
-            "matches": clean_prompt,
-            "examples": clean_examples,
-        }
+        criteria["true"] = {"examples": clean_examples}
     if clean_exclusions:
-        criteria["false"] = {
-            "does_not_match": "Posts that do not meet the rule or match these exclusions",
-            "exclusions": clean_exclusions,
-        }
+        criteria["false"] = {"exclusions": clean_exclusions}
     if criteria:
         question["criteria"] = criteria
     return question
@@ -507,8 +503,26 @@ class FilterEngine:
         self.jev_client = jev_client
         self.events = events
         self.media_http_client = media_http_client
+        self._owned_media_client: httpx.AsyncClient | None = None
         self._active_jobs: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[Any]] = {}
+
+    def _get_media_http_client(self) -> httpx.AsyncClient:
+        if self.media_http_client is not None:
+            return self.media_http_client
+        if self._owned_media_client is None or self._owned_media_client.is_closed:
+            self._owned_media_client = httpx.AsyncClient(
+                timeout=MEDIA_FETCH_TIMEOUT_SECONDS,
+                follow_redirects=False,
+                headers={"User-Agent": "Clean-X/0.1 (Jev-Vision-Fetcher)"},
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+        return self._owned_media_client
+
+    async def aclose(self) -> None:
+        if self._owned_media_client is not None and not self._owned_media_client.is_closed:
+            await self._owned_media_client.aclose()
+        self._owned_media_client = None
 
     def _prune_finished_jobs(self, *, max_keep: int = 50, max_age_seconds: int = 3600) -> None:
         """Evict old finished jobs so `_active_jobs` never grows unboundedly."""
@@ -940,8 +954,12 @@ class FilterEngine:
         job_id: str | None = None,
         event_prefix: str = "scoring",
         on_tweet_scored: Callable[[dict[str, Any], int, int], Awaitable[None]] | None = None,
+        emit_scores_batch: bool = True,
+        feed_type: str | None = None,
+        thread_tweet_id: str | None = None,
+        all_user_filters: list[dict[str, Any]] | None = None,
     ) -> ScoringSummary:
-        """Score a batch of tweets for a user, reusing the shared household cache and splitting text vs Vision cleanly."""
+        """Score a batch of tweets for a user, reusing the shared household cache and streaming progressive SSE score batches."""
         summary = ScoringSummary(total_tweets=len(tweets))
         if not tweets:
             return summary
@@ -951,10 +969,13 @@ class FilterEngine:
             summary.jev_configured = False
             return summary
 
+        user_all_filters = (
+            all_user_filters if all_user_filters is not None else self.list_user_filters(user["id"])
+        )
         active_filters = (
             filters_subset
             if filters_subset is not None
-            else [f for f in self.list_user_filters(user["id"]) if f["enabled"]]
+            else [f for f in user_all_filters if f["enabled"]]
         )
 
         # Deduplicate filters by rule_hash so we never send the same question twice
@@ -982,7 +1003,10 @@ class FilterEngine:
             return summary
 
         all_hashes = list(hash_to_question.keys())
-        cached = self.lookup_cached_scores([t["id"] for t in tweets], all_hashes, model)
+        lookup_hashes = list(all_hashes)
+        if include_digest:
+            lookup_hashes.extend([_LEGACY_DIGEST_TOPIC_HASH, _LEGACY_DIGEST_SIGNAL_HASH])
+        cached = self.lookup_cached_scores([t["id"] for t in tweets], lookup_hashes, model)
 
         work_items: list[
             tuple[
@@ -1006,7 +1030,12 @@ class FilterEngine:
             tweet_cache_hits = 0
 
             for idx, rh in enumerate(all_hashes):
-                if (tweet["id"], rh) in cached:
+                hit = (tweet["id"], rh) in cached
+                if not hit and rh == DIGEST_TOPIC_HASH:
+                    hit = (tweet["id"], _LEGACY_DIGEST_TOPIC_HASH) in cached
+                elif not hit and rh == DIGEST_SIGNAL_HASH:
+                    hit = (tweet["id"], _LEGACY_DIGEST_SIGNAL_HASH) in cached
+                if hit:
                     tweet_cache_hits += 1
                 else:
                     q_key = f"q_{idx}"
@@ -1048,6 +1077,58 @@ class FilterEngine:
         sem = asyncio.Semaphore(self.settings.jev_max_concurrency)
         completed = 0
         total_to_call = len(work_items)
+        should_stream_batch = bool(emit_scores_batch and source != "auto_refresh")
+        pending_batch_updates: dict[str, dict[str, Any]] = {}
+        last_batch_flush = time.monotonic()
+
+        async def _flush_scores_batch(*, force: bool = False) -> None:
+            nonlocal last_batch_flush
+            if not should_stream_batch or not pending_batch_updates:
+                return
+            now_mono = time.monotonic()
+            if (
+                not force
+                and len(pending_batch_updates) < SSE_SCORE_BATCH_SIZE
+                and (now_mono - last_batch_flush) < SSE_SCORE_FLUSH_INTERVAL_SECONDS
+            ):
+                return
+            updates_payload = dict(pending_batch_updates)
+            pending_batch_updates.clear()
+            last_batch_flush = now_mono
+            batch_event: dict[str, Any] = {
+                "source": source,
+                "job_id": job_id,
+                "completed": completed,
+                "total": total_to_call,
+                "scored": summary.scored_via_api,
+                "cache_hits": summary.cache_hits,
+                "model": summary.resolved_model or model,
+                "updates": updates_payload,
+            }
+            if feed_type:
+                batch_event["feed_type"] = feed_type
+            if thread_tweet_id:
+                batch_event["tweet_id"] = thread_tweet_id
+            await self.events.publish(user["id"], "scores_batch", batch_event)
+            if thread_tweet_id:
+                await self.events.publish(
+                    user["id"],
+                    "thread_scores_update",
+                    {
+                        "job_id": job_id,
+                        "tweet_id": thread_tweet_id,
+                        "completed": completed,
+                        "total": total_to_call,
+                        "updates": updates_payload,
+                    },
+                )
+
+        async def _periodic_batch_flusher(stop_evt: asyncio.Event) -> None:
+            while not stop_evt.is_set():
+                try:
+                    await asyncio.wait_for(stop_evt.wait(), timeout=SSE_SCORE_FLUSH_INTERVAL_SECONDS)
+                except asyncio.TimeoutError:
+                    await _flush_scores_batch(force=False)
 
         async def _score_one(
             tweet: dict[str, Any],
@@ -1098,7 +1179,7 @@ class FilterEngine:
                         # Tweet has media AND vision-enabled filters exist: fetch & prepare images
                         assets, media_entries = await fetch_and_prepare_tweet_images(
                             tweet,
-                            http_client=self.media_http_client,
+                            http_client=self._get_media_http_client(),
                         )
                         if not assets:
                             # Graceful fallback: image fetch/validation failed -> single text-only call
@@ -1241,6 +1322,21 @@ class FilterEngine:
                         self._active_jobs[job_id]["completed"] = completed
                         self._active_jobs[job_id]["scored"] = summary.scored_via_api
                         self._active_jobs[job_id]["failed"] = summary.failed
+                    if scored_any and should_stream_batch:
+                        enriched_one = self.attach_scores_to_tweets(
+                            user,
+                            [tweet],
+                            user_all_filters,
+                            include_matches=True,
+                        )
+                        if enriched_one:
+                            item = enriched_one[0]
+                            pending_batch_updates[item["id"]] = {
+                                "scores": item["scores"],
+                                "local_reasons": item["local_reasons"],
+                                "matches": item.get("matches", []),
+                            }
+                        await _flush_scores_batch(force=(completed == total_to_call))
                     if on_tweet_scored is not None and scored_any:
                         try:
                             await on_tweet_scored(tweet, completed, total_to_call)
@@ -1261,9 +1357,24 @@ class FilterEngine:
                             },
                         )
 
-        await asyncio.gather(
-            *(_score_one(t, tq, tkh, vq, vkh, ch) for t, tq, tkh, vq, vkh, ch in work_items)
+        stop_flusher = asyncio.Event()
+        flusher_task = (
+            asyncio.create_task(_periodic_batch_flusher(stop_flusher))
+            if should_stream_batch and total_to_call > 0
+            else None
         )
+        try:
+            await asyncio.gather(
+                *(_score_one(t, tq, tkh, vq, vkh, ch) for t, tq, tkh, vq, vkh, ch in work_items)
+            )
+        finally:
+            stop_flusher.set()
+            if flusher_task is not None:
+                try:
+                    await flusher_task
+                except Exception:
+                    pass
+            await _flush_scores_batch(force=True)
         return summary
 
     def attach_scores_to_tweets(
@@ -1280,7 +1391,15 @@ class FilterEngine:
         user_filters = filters if filters is not None else self.list_user_filters(user["id"])
         active_filters = [f for f in user_filters if f.get("enabled", True)]
         _, model = self.resolve_jev_config(user)
-        rule_hashes = list({f["rule_hash"] for f in user_filters} | {DIGEST_TOPIC_HASH, DIGEST_SIGNAL_HASH})
+        rule_hashes = list(
+            {f["rule_hash"] for f in user_filters}
+            | {
+                DIGEST_TOPIC_HASH,
+                DIGEST_SIGNAL_HASH,
+                _LEGACY_DIGEST_TOPIC_HASH,
+                _LEGACY_DIGEST_SIGNAL_HASH,
+            }
+        )
         cached = self.lookup_cached_scores([t["id"] for t in tweets], rule_hashes, model)
 
         enriched: list[dict[str, Any]] = []
@@ -1301,7 +1420,7 @@ class FilterEngine:
             topic = None
             topic_conf = None
             topic_probs: dict[str, float] = {}
-            topic_row = cached.get((tid, DIGEST_TOPIC_HASH))
+            topic_row = cached.get((tid, DIGEST_TOPIC_HASH)) or cached.get((tid, _LEGACY_DIGEST_TOPIC_HASH))
             if topic_row:
                 topic = topic_row.get("choice_value")
                 topic_conf = float(topic_row["confidence"]) if topic_row.get("confidence") is not None else None
@@ -1316,7 +1435,7 @@ class FilterEngine:
             signal_val = None
             signal_norm = None
             signal_conf = None
-            sig_row = cached.get((tid, DIGEST_SIGNAL_HASH))
+            sig_row = cached.get((tid, DIGEST_SIGNAL_HASH)) or cached.get((tid, _LEGACY_DIGEST_SIGNAL_HASH))
             if sig_row:
                 signal_val = round(float(sig_row["score_value"]), 3) if sig_row.get("score_value") is not None else None
                 signal_norm = round(float(sig_row["probability"]), 4) if sig_row.get("probability") is not None else None
@@ -1502,34 +1621,6 @@ class FilterEngine:
                 },
             )
             try:
-                async def _on_reply_scored(reply_tweet: dict[str, Any], completed_n: int, total_n: int) -> None:
-                    enriched_list = self.attach_scores_to_tweets(
-                        user,
-                        [reply_tweet],
-                        filters,
-                        include_matches=True,
-                    )
-                    if not enriched_list:
-                        return
-                    item = enriched_list[0]
-                    await self.events.publish(
-                        user["id"],
-                        "thread_scores_update",
-                        {
-                            "job_id": job_id,
-                            "tweet_id": tweet_id,
-                            "completed": completed_n,
-                            "total": total_n,
-                            "updates": {
-                                item["id"]: {
-                                    "scores": item["scores"],
-                                    "local_reasons": item["local_reasons"],
-                                    "matches": item.get("matches", []),
-                                }
-                            },
-                        },
-                    )
-
                 summary = await self.score_tweets_for_user(
                     user,
                     replies,
@@ -1539,7 +1630,9 @@ class FilterEngine:
                     source="thread_replies",
                     job_id=job_id,
                     event_prefix="",
-                    on_tweet_scored=_on_reply_scored,
+                    emit_scores_batch=True,
+                    thread_tweet_id=tweet_id,
+                    all_user_filters=filters,
                 )
                 enriched_all = self.attach_scores_to_tweets(user, replies, filters, include_matches=True)
                 final_updates = {

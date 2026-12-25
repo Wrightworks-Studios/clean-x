@@ -96,7 +96,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       className={
         isMobileSheet
           ? "flex flex-col gap-4 p-4"
-          : "hidden lg:flex flex-col gap-4 sticky top-0 h-screen overflow-y-auto w-[350px] px-5 py-3 shrink-0 border-l xc-border"
+          : "hidden lg:flex flex-col gap-4 sticky top-0 h-[100dvh] self-start overflow-y-auto overscroll-contain xc-subtle-scroll w-[350px] px-5 py-3 shrink-0 border-l xc-border"
       }
     >
       {/* Search Bar */}

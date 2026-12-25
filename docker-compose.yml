@@ -38,7 +38,10 @@ services:
       TYPESAFE_API_KEY: "${TYPESAFE_API_KEY:-}"
       TYPESAFE_MODEL: "${TYPESAFE_MODEL:-jev-latest}"
       TYPESAFE_BASE_URL: "${TYPESAFE_BASE_URL:-https://api.typesafe.ai}"
-      JEV_MAX_CONCURRENCY: "${JEV_MAX_CONCURRENCY:-8}"
+      JEV_CONCURRENCY: "${JEV_CONCURRENCY:-14}"
+
+      # Optional opt-in background auto-refresh (per-user Off / 15m / 30m / 60m)
+      ALLOW_BACKGROUND_REFRESH: "${ALLOW_BACKGROUND_REFRESH:-true}"
 
       # Optional BYO LLM for AI-Generated Digests (openai, deepseek, anthropic, gemini; also configurable in Admin UI)
       DIGEST_LLM_PROVIDER: "${DIGEST_LLM_PROVIDER:-}"

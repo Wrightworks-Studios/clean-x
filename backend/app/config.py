@@ -76,6 +76,16 @@ class Settings:
     forwarded_allow_ips: str = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     enable_api_docs: bool = False
 
+    # Performance & opt-in background auto-refresh
+    allow_background_refresh: bool = True
+    background_refresh_tick_seconds: int = 60
+    background_refresh_inactive_days: int = 7
+    background_refresh_batch_count: int = 25
+    background_refresh_min_interval_minutes: int = 15
+    thread_cache_ttl_seconds: int = 240
+    profile_cache_ttl_seconds: int = 300
+    twitter_in_process: bool = True
+
     @property
     def db_path(self) -> Path:
         primary = self.data_dir / "clean_x.db"
@@ -137,7 +147,16 @@ def load_settings() -> Settings:
         typesafe_api_key=os.getenv("TYPESAFE_API_KEY", "").strip(),
         typesafe_base_url=os.getenv("TYPESAFE_BASE_URL", "https://api.typesafe.ai").strip().rstrip("/"),
         typesafe_model=os.getenv("TYPESAFE_MODEL", "jev-latest").strip() or "jev-latest",
-        jev_max_concurrency=max(1, min(32, _env_int("JEV_MAX_CONCURRENCY", 8))),
+        jev_max_concurrency=max(
+            1,
+            min(
+                32,
+                _env_int(
+                    "JEV_CONCURRENCY",
+                    _env_int("JEV_MAX_CONCURRENCY", 14),
+                ),
+            ),
+        ),
         digest_llm_provider=_resolve_env_digest_provider(),
         digest_llm_api_key=_resolve_env_digest_api_key(),
         digest_llm_model=os.getenv("DIGEST_LLM_MODEL", "").strip(),
@@ -149,6 +168,14 @@ def load_settings() -> Settings:
             or "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
         ),
         enable_api_docs=_env_bool("ENABLE_API_DOCS", False),
+        allow_background_refresh=_env_bool("ALLOW_BACKGROUND_REFRESH", True),
+        background_refresh_tick_seconds=max(5, _env_int("BACKGROUND_REFRESH_TICK_SECONDS", 60)),
+        background_refresh_inactive_days=max(1, _env_int("BACKGROUND_REFRESH_INACTIVE_DAYS", 7)),
+        background_refresh_batch_count=max(10, min(50, _env_int("BACKGROUND_REFRESH_BATCH_COUNT", 25))),
+        background_refresh_min_interval_minutes=max(5, _env_int("BACKGROUND_REFRESH_MIN_INTERVAL_MINUTES", 15)),
+        thread_cache_ttl_seconds=max(0, min(1800, _env_int("THREAD_CACHE_TTL_SECONDS", 240))),
+        profile_cache_ttl_seconds=max(0, min(1800, _env_int("PROFILE_CACHE_TTL_SECONDS", 300))),
+        twitter_in_process=_env_bool("TWITTER_IN_PROCESS", True),
     )
 
 
