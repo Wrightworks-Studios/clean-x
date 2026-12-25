@@ -22,11 +22,13 @@ import type {
   TranslationMap,
 } from "../types";
 import { useAutoTranslate } from "../hooks/useAutoTranslate";
+import { useHeadroom } from "../hooks/useHeadroom";
 import { evaluateThread, evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { tweetUrl } from "../utils/format";
 import { threadClientCache } from "../utils/feedState";
 import { VideoSurfaceProvider } from "../utils/videoAutoplay";
+import { StandaloneStatusBarScrim } from "./StandaloneStatusBarScrim";
 import { TweetCard } from "./TweetCard";
 
 interface ThreadModalProps {
@@ -88,6 +90,13 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
   const [replyPeekMode, setReplyPeekMode] = useState<PeekMode>(defaultPeekMode);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headroom = useHeadroom({
+    scrollRef: scrollContainerRef,
+    headerRef,
+    enabled: Boolean(tweetId),
+    resetKey: tweetId ?? "",
+  });
 
   useEffect(() => {
     setReplyPeekMode(defaultPeekMode);
@@ -357,71 +366,81 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden"
+        className="relative w-full max-w-[620px] h-[100dvh] xc-bg md:border-x xc-border flex flex-col overflow-hidden"
       >
-        {/* Pinned non-scrolling header: stays below Dynamic Island / notch and never scrolls off-screen on iOS PWA */}
-        <header className="shrink-0 z-30 xc-header xc-safe-top border-b xc-border">
-          <div className="px-3 py-2 flex items-center justify-between gap-2 min-h-[52px]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={onClose}
-                className="min-h-[44px] min-w-[44px] px-2.5 -ml-1 rounded-full xc-hover xc-text inline-flex items-center gap-2 cursor-pointer shrink-0"
-                aria-label="Back to timeline"
-              >
-                <ArrowLeft className="w-5 h-5 shrink-0" />
-                <span className="text-base font-extrabold">Post</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={togglingComments}
-                onClick={handleToggleCommentsClick}
-                aria-pressed={filterComments}
-                title="Toggle Jev & local filtering for replies in threads"
-                className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
-                  filterComments
-                    ? "bg-[#1d9bf0]/15 border-[#1d9bf0]/40 text-[#1d9bf0]"
-                    : "xc-elevated xc-border xc-muted hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {filterComments ? <Shield className="w-3 h-3" /> : <ShieldOff className="w-3 h-3" />}
-                <span>Filter replies: {filterComments ? "On" : "Off"}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={loading || refreshing}
-                onClick={() => tweetId && void fetchThreadData(tweetId, true)}
-                aria-label="Refresh thread"
-                title="Force refresh conversation from X"
-                className="min-h-[36px] min-w-[36px] p-2 rounded-full xc-hover xc-muted hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-[#1d9bf0]" : ""}`} />
-              </button>
-
-              {root && (
-                <a
-                  href={tweetUrl(root.author.screenName, root.id)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[44px] min-w-[36px] px-1.5 text-xs font-bold text-[#1d9bf0] inline-flex items-center justify-center gap-1 hover:underline"
-                  aria-label="Open post on X"
-                >
-                  <span className="hidden sm:inline">Open on X</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
-          </div>
-        </header>
-
+        <StandaloneStatusBarScrim visible={headroom.hidden} contained />
         <div
           ref={scrollContainerRef}
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav md:pb-8"
         >
+          {/* Sticky safe-area top bar: auto-hides on mobile scroll down, slides right back on scroll up, always pinned on desktop */}
+          <header
+            ref={headerRef}
+            className={`sticky top-0 z-30 xc-header xc-safe-top border-b xc-border xc-headroom md:translate-y-0${
+              headroom.hidden ? " xc-headroom-hidden" : ""
+            }`}
+            data-headroom-hidden={headroom.hidden ? "true" : "false"}
+          >
+            <div className="px-3 py-2 flex items-center justify-between gap-2 min-h-[52px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[44px] min-w-[44px] px-2.5 -ml-1 rounded-full xc-hover xc-text inline-flex items-center gap-2 cursor-pointer shrink-0"
+                  aria-label="Back to timeline"
+                >
+                  <ArrowLeft className="w-5 h-5 shrink-0" />
+                  <span className="text-base font-extrabold">Post</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={togglingComments}
+                  onClick={handleToggleCommentsClick}
+                  aria-pressed={filterComments}
+                  title="Toggle Jev & local filtering for replies in threads"
+                  className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                    filterComments
+                      ? "bg-[#1d9bf0]/15 border-[#1d9bf0]/40 text-[#1d9bf0]"
+                      : "xc-elevated xc-border xc-muted hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {filterComments ? <Shield className="w-3 h-3" /> : <ShieldOff className="w-3 h-3" />}
+                  <span>Filter replies: {filterComments ? "On" : "Off"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading || refreshing}
+                  onClick={() => {
+                    headroom.reset();
+                    if (tweetId) void fetchThreadData(tweetId, true);
+                  }}
+                  aria-label="Refresh thread"
+                  title="Force refresh conversation from X"
+                  className="min-h-[36px] min-w-[36px] p-2 rounded-full xc-hover xc-muted hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-[#1d9bf0]" : ""}`} />
+                </button>
+
+                {root && (
+                  <a
+                    href={tweetUrl(root.author.screenName, root.id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] min-w-[36px] px-1.5 text-xs font-bold text-[#1d9bf0] inline-flex items-center justify-center gap-1 hover:underline"
+                    aria-label="Open post on X"
+                  >
+                    <span className="hidden sm:inline">Open on X</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </header>
+
           <VideoSurfaceProvider surface="modal" scrollRootRef={scrollContainerRef}>
           {loading ? (
             <div className="py-16 text-center xc-muted text-sm">Loading conversation…</div>

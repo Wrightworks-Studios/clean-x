@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -41,7 +41,9 @@ import {
   REASONING_LEVEL_OPTIONS,
 } from "../utils/digestLlm";
 import { formatCompactNumber, formatRelativeTime, tweetUrl } from "../utils/format";
+import { useHeadroom } from "../hooks/useHeadroom";
 import { SafeMarkdown } from "../components/SafeMarkdown";
+import { StandaloneStatusBarScrim } from "../components/StandaloneStatusBarScrim";
 
 interface DigestPageProps {
   user?: UserPublic | null;
@@ -65,6 +67,8 @@ interface DigestPageProps {
   translationErrors?: Record<string, string>;
   onMergeTranslations?: (incoming: TranslationMap | undefined, targetLang?: string) => void;
   onTranslateTweet?: (tweetId: string) => void | Promise<void>;
+  overlayOpen?: boolean;
+  headroomResetKey?: number;
 }
 
 const DEFAULT_EDITORIAL_INSTRUCTIONS =
@@ -218,7 +222,10 @@ export const DigestPage: React.FC<DigestPageProps> = ({
   initialProfilePosts = null,
   initialDrawerMode = "closed",
   onMergeTranslations,
+  overlayOpen = false,
+  headroomResetKey = 0,
 }) => {
+  const headerRef = useRef<HTMLElement | null>(null);
   const [llmInfo, setLlmInfo] = useState<DigestLLMSettingsInfo | null>(initialLlmInfo);
   const [profiles, setProfiles] = useState<DigestProfile[]>(initialProfiles);
   const [presets, setPresets] = useState<DigestPreset[]>(initialPresets);
@@ -613,10 +620,24 @@ export const DigestPage: React.FC<DigestPageProps> = ({
 
   const autoRefreshMinutes = user?.auto_refresh_minutes ?? 0;
 
+  const headroom = useHeadroom({
+    headerRef,
+    enabled: !overlayOpen,
+    pinned: drawerMode !== "closed",
+    resetKey: `${activeProfileId ?? "none"}:${drawerMode}:${headroomResetKey}`,
+  });
+
   return (
     <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
-      {/* Sticky Header */}
-      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border">
+      <StandaloneStatusBarScrim visible={headroom.hidden} />
+      {/* Sticky Header — auto-hides on mobile scroll down, stays pinned while editing/creating or on desktop */}
+      <header
+        ref={headerRef}
+        className={`sticky top-0 z-20 xc-header xc-safe-top border-b xc-border xc-headroom md:translate-y-0${
+          headroom.hidden ? " xc-headroom-hidden" : ""
+        }`}
+        data-headroom-hidden={headroom.hidden ? "true" : "false"}
+      >
         <div className="px-4 py-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -647,7 +668,10 @@ export const DigestPage: React.FC<DigestPageProps> = ({
                   <button
                     type="button"
                     disabled={generatingAi}
-                    onClick={() => void runGenerateForProfile(activeProfile.id)}
+                    onClick={() => {
+                      headroom.reset();
+                      void runGenerateForProfile(activeProfile.id);
+                    }}
                     className="px-3.5 py-1.5 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition"
                   >
                     {generatingAi ? (

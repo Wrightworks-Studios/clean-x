@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   Filter,
   Globe,
@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { FilterRule, UserPublic } from "../types";
+import { useHeadroom } from "../hooks/useHeadroom";
+import { StandaloneStatusBarScrim } from "../components/StandaloneStatusBarScrim";
 import { COMMON_LANGUAGES } from "../utils/format";
 
 interface FiltersPageProps {
@@ -24,6 +26,8 @@ interface FiltersPageProps {
   onToggleFilterMedia: (filterId: string, includeMedia: boolean) => void;
   onDeleteFilter: (filterId: string) => void;
   onOpenPresets: () => void;
+  overlayOpen?: boolean;
+  headroomResetKey?: number;
 }
 
 const COLORS = ["#ef4444", "#f97316", "#eab308", "#a855f7", "#ec4899", "#06b6d4", "#10b981", "#6366f1"];
@@ -47,7 +51,15 @@ export const FiltersPage: React.FC<FiltersPageProps> = ({
   onToggleFilterMedia,
   onDeleteFilter,
   onOpenPresets,
+  overlayOpen = false,
+  headroomResetKey = 0,
 }) => {
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headroom = useHeadroom({
+    headerRef,
+    enabled: !overlayOpen,
+    resetKey: headroomResetKey,
+  });
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [examplesText, setExamplesText] = useState("");
@@ -191,7 +203,14 @@ export const FiltersPage: React.FC<FiltersPageProps> = ({
 
   return (
     <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
-      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border">
+      <StandaloneStatusBarScrim visible={headroom.hidden} />
+      <header
+        ref={headerRef}
+        className={`sticky top-0 z-20 xc-header xc-safe-top border-b xc-border xc-headroom md:translate-y-0${
+          headroom.hidden ? " xc-headroom-hidden" : ""
+        }`}
+        data-headroom-hidden={headroom.hidden ? "true" : "false"}
+      >
         <div className="px-4 py-3.5 flex items-center justify-between gap-2">
           <div>
             <h1 className="text-lg font-extrabold xc-text flex items-center gap-2">
@@ -214,7 +233,10 @@ export const FiltersPage: React.FC<FiltersPageProps> = ({
             <button
               type="button"
               disabled={rescoring}
-              onClick={handleRescore}
+              onClick={() => {
+                headroom.reset();
+                void handleRescore();
+              }}
               className="px-3 py-1.5 rounded-full border xc-border xc-hover text-xs font-bold xc-text flex items-center gap-1 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rescoring ? "animate-spin" : ""}`} />

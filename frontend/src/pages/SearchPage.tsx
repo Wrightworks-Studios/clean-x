@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { api, ApiError } from "../api";
 import type { CuratedTweet, FilterRule, PeekMode, TranslationMap } from "../types";
 import { useAutoTranslate } from "../hooks/useAutoTranslate";
+import { useHeadroom } from "../hooks/useHeadroom";
 import { evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
 import { PeekControlBar } from "../components/PeekControlBar";
+import { StandaloneStatusBarScrim } from "../components/StandaloneStatusBarScrim";
 import { TweetCard } from "../components/TweetCard";
 
 interface SearchPageProps {
@@ -25,6 +27,8 @@ interface SearchPageProps {
   translationErrors?: Record<string, string>;
   onMergeTranslations?: (incoming: TranslationMap | undefined, targetLang?: string) => void;
   onTranslateTweet?: (tweetId: string) => void | Promise<void>;
+  overlayOpen?: boolean;
+  headroomResetKey?: number;
 }
 
 export const SearchPage: React.FC<SearchPageProps> = ({
@@ -45,6 +49,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   translationErrors = {},
   onMergeTranslations,
   onTranslateTweet,
+  overlayOpen = false,
+  headroomResetKey = 0,
 }) => {
   const [query, setQuery] = useState(initialQuery);
   const [tab, setTab] = useState<"top" | "latest" | "photos" | "videos">("top");
@@ -52,6 +58,13 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headroom = useHeadroom({
+    headerRef,
+    enabled: !overlayOpen,
+    resetKey: `${tab}:${initialQuery}:${headroomResetKey}`,
+  });
 
   const runSearch = async (q: string, searchTab: string) => {
     const clean = q.trim();
@@ -92,10 +105,18 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   return (
     <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
-      <header className="sticky top-0 z-20 xc-header xc-safe-top">
+      <StandaloneStatusBarScrim visible={headroom.hidden} />
+      <header
+        ref={headerRef}
+        className={`sticky top-0 z-20 xc-header xc-safe-top xc-headroom md:translate-y-0${
+          headroom.hidden ? " xc-headroom-hidden" : ""
+        }`}
+        data-headroom-hidden={headroom.hidden ? "true" : "false"}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            headroom.reset();
             runSearch(query, tab);
           }}
           className="px-4 py-3 border-b xc-border flex items-center gap-2"
@@ -125,6 +146,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               key={t}
               type="button"
               onClick={() => {
+                headroom.reset();
                 setTab(t);
                 if (query.trim()) runSearch(query, t);
               }}

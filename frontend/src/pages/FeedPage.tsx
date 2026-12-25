@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import {
   AlertCircle,
   Infinity as InfinityIcon,
@@ -15,9 +15,11 @@ import type {
   TranslationMap,
   UserPublic,
 } from "../types";
+import { useHeadroom } from "../hooks/useHeadroom";
 import { formatRelativeTime } from "../utils/format";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { PeekControlBar } from "../components/PeekControlBar";
+import { StandaloneStatusBarScrim } from "../components/StandaloneStatusBarScrim";
 import { TweetCard } from "../components/TweetCard";
 
 interface FeedPageProps {
@@ -52,6 +54,8 @@ interface FeedPageProps {
   translatingIds?: Record<string, boolean>;
   translationErrors?: Record<string, string>;
   onTranslateTweet?: (tweetId: string) => void | Promise<void>;
+  overlayOpen?: boolean;
+  headroomResetKey?: number;
 }
 
 export const FeedPage: React.FC<FeedPageProps> = ({
@@ -86,7 +90,16 @@ export const FeedPage: React.FC<FeedPageProps> = ({
   translatingIds = {},
   translationErrors = {},
   onTranslateTweet,
+  overlayOpen = false,
+  headroomResetKey = 0,
 }) => {
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headroom = useHeadroom({
+    headerRef,
+    enabled: !overlayOpen,
+    resetKey: `${feedType}:${isBookmarksMode ? "bookmarks" : "home"}:${headroomResetKey}`,
+  });
+
   const feedScroll = useInfiniteScroll({
     enabled: infiniteScroll && !loading && !refreshing && evaluatedTweets.length > 0,
     nextCursor: meta.next_cursor,
@@ -97,8 +110,15 @@ export const FeedPage: React.FC<FeedPageProps> = ({
 
   return (
     <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
-      {/* Sticky Translucent X Header */}
-      <header className="sticky top-0 z-20 xc-header xc-safe-top">
+      <StandaloneStatusBarScrim visible={headroom.hidden} />
+      {/* Sticky Translucent X Header — auto-hides on mobile scroll down, always pinned on desktop */}
+      <header
+        ref={headerRef}
+        className={`sticky top-0 z-20 xc-header xc-safe-top xc-headroom md:translate-y-0${
+          headroom.hidden ? " xc-headroom-hidden" : ""
+        }`}
+        data-headroom-hidden={headroom.hidden ? "true" : "false"}
+      >
         <div className="flex items-center justify-between border-b xc-border">
           {isBookmarksMode ? (
             <div className="px-4 py-3.5">
@@ -116,7 +136,10 @@ export const FeedPage: React.FC<FeedPageProps> = ({
                   <button
                     key={tab}
                     type="button"
-                    onClick={() => onSelectFeedType(tab)}
+                    onClick={() => {
+                      headroom.reset();
+                      onSelectFeedType(tab);
+                    }}
                     className="flex-1 py-3.5 text-center text-[15px] xc-hover transition relative cursor-pointer"
                   >
                     <span className={active ? "font-extrabold xc-text" : "font-medium xc-muted"}>
@@ -139,7 +162,10 @@ export const FeedPage: React.FC<FeedPageProps> = ({
             )}
             <button
               type="button"
-              onClick={() => onRefresh(false)}
+              onClick={() => {
+                headroom.reset();
+                onRefresh(false);
+              }}
               disabled={refreshing}
               className="px-3 py-1.5 rounded-full bg-[#1d9bf0] hover:bg-[#1a8cd8] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 transition cursor-pointer"
               title="Fetch latest posts from X and score with Jev"

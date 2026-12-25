@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -34,6 +34,8 @@ import {
   modelPlaceholderForProvider,
   REASONING_LEVEL_OPTIONS,
 } from "../utils/digestLlm";
+import { useHeadroom } from "../hooks/useHeadroom";
+import { StandaloneStatusBarScrim } from "../components/StandaloneStatusBarScrim";
 import { normalizeTargetLang, TRANSLATE_TARGET_LANGUAGES } from "../utils/translation";
 
 interface SettingsPageProps {
@@ -47,6 +49,8 @@ interface SettingsPageProps {
   isIos: boolean;
   onInstallApp: () => Promise<boolean>;
   initialTab?: SettingsTab;
+  overlayOpen?: boolean;
+  headroomResetKey?: number;
 }
 
 type SettingsTab = "x" | "jev" | "account" | "admin";
@@ -62,8 +66,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   isIos,
   onInstallApp,
   initialTab = "x",
+  overlayOpen = false,
+  headroomResetKey = 0,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headroom = useHeadroom({
+    headerRef,
+    enabled: !overlayOpen,
+    resetKey: `${tab}:${headroomResetKey}`,
+  });
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -545,7 +557,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
-      <header className="sticky top-0 z-20 xc-header xc-safe-top border-b xc-border">
+      <StandaloneStatusBarScrim visible={headroom.hidden} />
+      <header
+        ref={headerRef}
+        className={`sticky top-0 z-20 xc-header xc-safe-top border-b xc-border xc-headroom md:translate-y-0${
+          headroom.hidden ? " xc-headroom-hidden" : ""
+        }`}
+        data-headroom-hidden={headroom.hidden ? "true" : "false"}
+      >
         <div className="px-4 py-3.5">
           <h1 className="text-lg font-extrabold xc-text">Settings</h1>
           <p className="text-xs xc-muted mt-0.5">
@@ -566,6 +585,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               key={t.id}
               type="button"
               onClick={() => {
+                headroom.reset();
                 setTab(t.id);
                 setError(null);
                 setNotice(null);

@@ -89,6 +89,7 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
   const [threadScoreEvent, setThreadScoreEvent] = useState<ThreadScoreEvent | null>(null);
+  const [headroomResetTick, setHeadroomResetTick] = useState(0);
 
   const pwa = usePwaInstall();
   const currentFeedRef = useRef<FeedType>("for-you");
@@ -261,7 +262,10 @@ export const App: React.FC = () => {
       setLoadingFeed(false);
       const targetScroll = cached.scrollY;
       if (typeof window !== "undefined") {
-        requestAnimationFrame(() => window.scrollTo(0, targetScroll));
+        requestAnimationFrame(() => {
+          window.scrollTo(0, targetScroll);
+          setHeadroomResetTick((n) => n + 1);
+        });
       }
       // Silently sync from SQLite if older than 60s without flashing a spinner
       if (Date.now() - cached.loadedAt > 60_000) {
@@ -311,7 +315,10 @@ export const App: React.FC = () => {
       savedOverlayScrollYRef.current = null;
       if (typeof window !== "undefined") {
         window.scrollTo(0, targetY);
-        requestAnimationFrame(() => window.scrollTo(0, targetY));
+        requestAnimationFrame(() => {
+          window.scrollTo(0, targetY);
+          setHeadroomResetTick((n) => n + 1);
+        });
       }
     }
     prevOverlayOpenRef.current = isOverlayOpen;
@@ -824,6 +831,7 @@ export const App: React.FC = () => {
       setSettingsTab("x");
     }
     setSection(nextSection);
+    setHeadroomResetTick((n) => n + 1);
     if (!hadOverlay && nextSection !== section && nextSection !== "home" && nextSection !== "bookmarks") {
       window.scrollTo(0, 0);
     }
@@ -845,6 +853,7 @@ export const App: React.FC = () => {
     if (nextFt === feedType) return;
     saveCurrentFeedScroll(activeFeedType);
     setFeedType(nextFt);
+    setHeadroomResetTick((n) => n + 1);
   };
 
   const openSearchWith = (q: string) => {
@@ -859,7 +868,8 @@ export const App: React.FC = () => {
     window.scrollTo(0, 0);
   };
 
-  const activeVideoSurface = activeThreadId || activeAuthorHandle ? "modal" : "timeline";
+  const overlayOpen = Boolean(activeThreadId || activeAuthorHandle);
+  const activeVideoSurface = overlayOpen ? "modal" : "timeline";
 
   return (
     <VideoAutoplayProvider activeSurface={activeVideoSurface}>
@@ -913,6 +923,8 @@ export const App: React.FC = () => {
               translatingIds={translatingIds}
               translationErrors={translationErrors}
               onTranslateTweet={handleTranslateTweet}
+              overlayOpen={overlayOpen}
+              headroomResetKey={headroomResetTick}
             />
           )}
 
@@ -933,6 +945,8 @@ export const App: React.FC = () => {
               translationErrors={translationErrors}
               onMergeTranslations={mergeTranslations}
               onTranslateTweet={handleTranslateTweet}
+              overlayOpen={overlayOpen}
+              headroomResetKey={headroomResetTick}
             />
           )}
 
@@ -955,6 +969,8 @@ export const App: React.FC = () => {
               translationErrors={translationErrors}
               onMergeTranslations={mergeTranslations}
               onTranslateTweet={handleTranslateTweet}
+              overlayOpen={overlayOpen}
+              headroomResetKey={headroomResetTick}
             />
           )}
 
@@ -968,6 +984,8 @@ export const App: React.FC = () => {
               onToggleFilterMedia={handleToggleFilterMedia}
               onDeleteFilter={handleDeleteFilter}
               onOpenPresets={() => setPresetOpen(true)}
+              overlayOpen={overlayOpen}
+              headroomResetKey={headroomResetTick}
             />
           )}
 
@@ -983,6 +1001,8 @@ export const App: React.FC = () => {
               isIos={pwa.isIos}
               onInstallApp={pwa.promptInstall}
               initialTab={settingsTab}
+              overlayOpen={overlayOpen}
+              headroomResetKey={headroomResetTick}
             />
           )}
         </main>

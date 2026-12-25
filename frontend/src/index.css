@@ -101,6 +101,61 @@ body {
     -webkit-backdrop-filter: blur(12px);
   }
 
+  /* Mobile scroll-aware auto-hiding top bar (headroom) — desktop (>= 768px) always stays pinned */
+  .xc-headroom {
+    transform: translateY(0);
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  .xc-headroom-hidden {
+    transform: translateY(-100%);
+    pointer-events: none;
+  }
+
+  /* Standalone iOS PWA status-bar scrim behind clock / Dynamic Island while top bar is hidden */
+  .xc-status-bar-scrim {
+    display: none;
+    height: var(--xc-safe-top);
+    background-color: var(--bg-header);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    pointer-events: none;
+    transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @media (display-mode: standalone) {
+    .xc-status-bar-scrim {
+      display: block;
+    }
+  }
+
+  html.xc-standalone .xc-status-bar-scrim {
+    display: block;
+  }
+
+  @media (min-width: 768px) {
+    .xc-headroom,
+    .xc-headroom-hidden {
+      transform: translateY(0);
+      transition: none;
+      will-change: auto;
+      pointer-events: auto;
+    }
+
+    .xc-status-bar-scrim,
+    html.xc-standalone .xc-status-bar-scrim {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .xc-headroom,
+    .xc-status-bar-scrim {
+      transition: none;
+    }
+  }
+
   .xc-border {
     border-color: var(--border);
   }

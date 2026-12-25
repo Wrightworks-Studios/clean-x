@@ -65,7 +65,7 @@ afterEach(() => {
 });
 
 describe("iOS standalone PWA safe-area & navigation layout", () => {
-  it("renders ThreadModal with a pinned non-scrolling safe-area top bar, 44px Back button, and isolated scroll body", () => {
+  it("renders ThreadModal with a sticky headroom safe-area top bar, 44px Back button, standalone scrim, and isolated scroll body", () => {
     const html = renderToStaticMarkup(
       <ThreadModal
         tweetId="1234567890"
@@ -83,16 +83,20 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
       />
     );
 
+    const headerClass = extractHeaderClass(html);
     expect(html).toContain("h-[100dvh]");
-    expect(html).toContain("shrink-0 z-30 xc-header xc-safe-top");
-    expect(extractHeaderClass(html)).not.toMatch(/(?:^|\s)(?:p|pt|py)-/);
+    expect(headerClass).toContain("sticky top-0 z-30 xc-header xc-safe-top");
+    expect(headerClass).toContain("xc-headroom");
+    expect(headerClass).toContain("md:translate-y-0");
+    expect(headerClass).not.toMatch(/(?:^|\s)(?:p|pt|py)-/);
+    expect(html).toContain("xc-status-bar-scrim");
     expect(html).toContain('aria-label="Back to timeline"');
     expect(html).toContain("min-h-[44px] min-w-[44px]");
     expect(html).toContain(">Post</span>");
     expect(html).toContain("flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav");
   });
 
-  it("renders ProfileModal with a pinned safe-area top bar, 44px Back button, and isolated scroll body", () => {
+  it("renders ProfileModal with a sticky headroom safe-area top bar, 44px Back button, standalone scrim, and isolated scroll body", () => {
     const html = renderToStaticMarkup(
       <ProfileModal
         handle="karpathy"
@@ -106,9 +110,13 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
       />
     );
 
+    const headerClass = extractHeaderClass(html);
     expect(html).toContain("h-[100dvh]");
-    expect(html).toContain("shrink-0 z-30 xc-header xc-safe-top");
-    expect(extractHeaderClass(html)).not.toMatch(/(?:^|\s)(?:p|pt|py)-/);
+    expect(headerClass).toContain("sticky top-0 z-30 xc-header xc-safe-top");
+    expect(headerClass).toContain("xc-headroom");
+    expect(headerClass).toContain("md:translate-y-0");
+    expect(headerClass).not.toMatch(/(?:^|\s)(?:p|pt|py)-/);
+    expect(html).toContain("xc-status-bar-scrim");
     expect(html).toContain('aria-label="Back from profile"');
     expect(html).toContain("min-h-[44px] min-w-[44px]");
     expect(html).toContain("flex-1 min-h-0 overflow-y-auto overscroll-contain xc-ios-scroll xc-pb-mobile-nav");
@@ -207,7 +215,12 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
     expect(indexCss).toMatch(/@media\s*\(display-mode:\s*standalone\)\s*\{[\s\S]*--xc-safe-top-extra:\s*16px;/);
     expect(indexCss).toMatch(/html\.xc-standalone\s*\{[\s\S]*--xc-safe-top-extra:\s*16px;/);
     expect(indexCss).toMatch(/\.xc-safe-top\s*\{[\s\S]*padding-top:\s*calc\(var\(--xc-safe-top\)\s*\+\s*var\(--xc-safe-top-extra\)\);/);
-    expect(swJs).toContain('const CACHE_NAME = "clean-x-shell-v5";');
+    expect(indexCss).toMatch(/\.xc-headroom\s*\{[\s\S]*transition:\s*transform 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\);/);
+    expect(indexCss).toMatch(/\.xc-headroom-hidden\s*\{[\s\S]*transform:\s*translateY\(-100%\);/);
+    expect(indexCss).toMatch(/\.xc-status-bar-scrim\s*\{[\s\S]*height:\s*var\(--xc-safe-top\);/);
+    expect(indexCss).toMatch(/@media\s*\(min-width:\s*768px\)\s*\{[\s\S]*\.xc-headroom-hidden\s*\{[\s\S]*transform:\s*translateY\(0\);/);
+    expect(indexCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.xc-headroom[\s\S]*transition:\s*none;/);
+    expect(swJs).toContain('const CACHE_NAME = "clean-x-shell-v6";');
   });
 
   it("applies xc-safe-top without overriding padding utilities across all page headers and top overlays", () => {
@@ -295,7 +308,11 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
       expect(headerClass).toContain("sticky top-0");
       expect(headerClass).toContain("xc-header");
       expect(headerClass).toContain("xc-safe-top");
+      expect(headerClass).toContain("xc-headroom");
+      expect(headerClass).toContain("md:translate-y-0");
       expect(headerClass).not.toMatch(/(?:^|\s)(?:p|pt|py)-/);
+      expect(html).toContain("xc-status-bar-scrim");
+      expect(html).toContain("pointer-events-none");
     }
 
     const authHtml = renderToStaticMarkup(
