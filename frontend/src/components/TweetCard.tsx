@@ -1,0 +1,299 @@
+import React, { useState } from "react";
+import {
+  BadgeCheck,
+  BarChart2,
+  Bookmark,
+  ExternalLink,
+  Heart,
+  MessageCircle,
+  Repeat2,
+  Sparkles,
+} from "lucide-react";
+import type { EvaluatedTweet, FilterMatchReason } from "../types";
+import {
+  formatCompactNumber,
+  formatPercent,
+  formatRelativeTime,
+  tokenizeTweetText,
+  tweetUrl,
+} from "../utils/format";
+import { MediaGrid } from "./MediaGrid";
+
+interface TweetCardProps {
+  item: EvaluatedTweet;
+  onOpenThread: (tweetId: string) => void;
+  onOpenAuthor: (handle: string) => void;
+  onOpenSearch: (query: string) => void;
+  onOpenImage: (images: string[], idx: number) => void;
+  showSignalBadge?: boolean;
+  isFocalPost?: boolean;
+}
+
+export const TweetCard: React.FC<TweetCardProps> = ({
+  item,
+  onOpenThread,
+  onOpenAuthor,
+  onOpenSearch,
+  onOpenImage,
+  showSignalBadge = false,
+  isFocalPost = false,
+}) => {
+  const { tweet, filtered, reasons } = item;
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const href = tweetUrl(tweet.author.screenName, tweet.id);
+  const segments = tokenizeTweetText(tweet.text || "");
+
+  const renderReasonPill = (reason: FilterMatchReason, idx: number) => {
+    const isJev = reason.source === "jev";
+    const tooltip =
+      isJev && typeof reason.probability === "number"
+        ? `Matched filter "${reason.label}" (${formatPercent(reason.probability)})`
+        : "Local zero-cost filter";
+
+    return (
+      <span
+        key={`${reason.label}-${idx}`}
+        style={{
+          borderColor: `${reason.color}66`,
+          backgroundColor: `${reason.color}1c`,
+          color: reason.color,
+        }}
+        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+        title={tooltip}
+      >
+        {reason.label}
+      </span>
+    );
+  };
+
+  return (
+    <article
+      onClick={() => onOpenThread(tweet.id)}
+      className={`px-4 py-3 border-b xc-border transition cursor-pointer relative ${
+        filtered && !isFocalPost
+          ? "opacity-65 hover:opacity-90 border-l-2 border-l-amber-500/60 border-dashed bg-[var(--bg-card-subtle)]"
+          : "xc-hover"
+      }`}
+    >
+      {/* Filtered Peek Reasons Banner (or non-blocking context tag on focal post) */}
+      {filtered && reasons.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-2 pl-12">
+          <span className="text-[10px] uppercase tracking-wider font-bold xc-muted mr-0.5">
+            {isFocalPost ? "Matched filter (focal post shown):" : "Filtered:"}
+          </span>
+          {reasons.map(renderReasonPill)}
+        </div>
+      )}
+
+      {/* Repost Header */}
+      {tweet.isRetweet && tweet.retweetedBy && (
+        <div className="flex items-center gap-2 text-xs xc-muted font-semibold mb-1.5 pl-7">
+          <Repeat2 className="w-3.5 h-3.5" />
+          <span>{tweet.retweetedBy} reposted</span>
+        </div>
+      )}
+
+      <div className="flex gap-3">
+        {/* Avatar */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (tweet.author.screenName) onOpenAuthor(tweet.author.screenName);
+          }}
+          className="shrink-0 w-10 h-10 rounded-full overflow-hidden bg-[#1d9bf0]/20 flex items-center justify-center font-bold text-sm text-[#1d9bf0] cursor-pointer"
+        >
+          {tweet.author.profileImageUrl && !imgFailed ? (
+            <img
+              src={tweet.author.profileImageUrl}
+              alt={tweet.author.name}
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover"
+              loading="lazy"
+            />
+          ) : (
+            <span>{(tweet.author.name || tweet.author.screenName || "?").slice(0, 1).toUpperCase()}</span>
+          )}
+        </button>
+
+        {/* Body */}
+        <div className="flex-1 min-w-0">
+          {/* Author Row */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 min-w-0 text-[15px] leading-tight">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (tweet.author.screenName) onOpenAuthor(tweet.author.screenName);
+                }}
+                className="font-bold xc-text hover:underline truncate cursor-pointer"
+              >
+                {tweet.author.name || tweet.author.screenName}
+              </button>
+              {tweet.author.verified && (
+                <BadgeCheck className="w-4 h-4 text-[#1d9bf0] shrink-0 fill-[#1d9bf0]/15" />
+              )}
+              <span className="xc-muted truncate text-[14px]">@{tweet.author.screenName}</span>
+              <span className="xc-muted">·</span>
+              <span className="xc-muted text-[14px] shrink-0" title={tweet.createdAtISO || tweet.createdAt}>
+                {formatRelativeTime(tweet.createdAtISO, tweet.createdAt)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {showSignalBadge && typeof tweet.scores?.signal === "number" && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#1d9bf0]/15 text-[#1d9bf0]">
+                  <Sparkles className="w-3 h-3" />
+                  {tweet.scores.signal.toFixed(1)}/3
+                </span>
+              )}
+              {tweet.lang && tweet.lang !== "en" && tweet.lang !== "und" && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase xc-elevated xc-muted border xc-border">
+                  {tweet.lang}
+                </span>
+              )}
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                title="Open on X"
+                className="p-1.5 rounded-full xc-muted hover:text-[#1d9bf0] hover:bg-[#1d9bf0]/10 transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </div>
+
+          {tweet.inReplyToScreenName && (
+            <div className="text-xs xc-muted mt-0.5">
+              Replying to{" "}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenAuthor(tweet.inReplyToScreenName!);
+                }}
+                className="text-[#1d9bf0] hover:underline cursor-pointer"
+              >
+                @{tweet.inReplyToScreenName}
+              </button>
+            </div>
+          )}
+
+          {/* Rich Tweet Text */}
+          <div className="mt-1 text-[15px] leading-[1.42] whitespace-pre-wrap break-words xc-text">
+            {segments.map((seg, i) => {
+              if (seg.type === "url") {
+                return (
+                  <a
+                    key={i}
+                    href={seg.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-[#1d9bf0] hover:underline"
+                  >
+                    {seg.value}
+                  </a>
+                );
+              }
+              if (seg.type === "mention") {
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenAuthor(seg.value.slice(1));
+                    }}
+                    className="text-[#1d9bf0] hover:underline cursor-pointer"
+                  >
+                    {seg.value}
+                  </button>
+                );
+              }
+              if (seg.type === "hashtag" || seg.type === "cashtag") {
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSearch(seg.value);
+                    }}
+                    className="text-[#1d9bf0] hover:underline cursor-pointer"
+                  >
+                    {seg.value}
+                  </button>
+                );
+              }
+              return <React.Fragment key={i}>{seg.value}</React.Fragment>;
+            })}
+          </div>
+
+          {/* Media Grid */}
+          <MediaGrid media={tweet.media} tweetHref={href} onOpenImage={onOpenImage} />
+
+          {/* Nested Quote Tweet */}
+          {tweet.quotedTweet && (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                if (tweet.quotedTweet?.id) onOpenThread(tweet.quotedTweet.id);
+              }}
+              className="mt-2.5 p-3 rounded-2xl border xc-border xc-hover transition"
+            >
+              <div className="flex items-center gap-1.5 text-[13px]">
+                <span className="font-bold xc-text truncate">
+                  {tweet.quotedTweet.author.name || tweet.quotedTweet.author.screenName}
+                </span>
+                <span className="xc-muted truncate">@{tweet.quotedTweet.author.screenName}</span>
+              </div>
+              <p className="mt-1 text-[14px] leading-snug xc-text whitespace-pre-wrap break-words">
+                {tweet.quotedTweet.text}
+              </p>
+            </div>
+          )}
+
+          {/* Read-only Engagement Bar */}
+          <div className="mt-2.5 flex items-center justify-between gap-2 max-w-[460px] xc-muted text-xs select-none">
+            <span className="inline-flex items-center gap-1" title="Replies">
+              <MessageCircle className="w-4 h-4" />
+              <span>{formatCompactNumber(tweet.metrics.replies)}</span>
+            </span>
+            <span className="inline-flex items-center gap-1" title="Reposts">
+              <Repeat2 className="w-4 h-4" />
+              <span>{formatCompactNumber(tweet.metrics.retweets)}</span>
+            </span>
+            <span className="inline-flex items-center gap-1" title="Likes">
+              <Heart className="w-4 h-4" />
+              <span>{formatCompactNumber(tweet.metrics.likes)}</span>
+            </span>
+            <span className="inline-flex items-center gap-1" title="Views">
+              <BarChart2 className="w-4 h-4" />
+              <span>{formatCompactNumber(tweet.metrics.views)}</span>
+            </span>
+            <span className="inline-flex items-center gap-1" title="Bookmarks">
+              <Bookmark className="w-4 h-4" />
+              <span>{formatCompactNumber(tweet.metrics.bookmarks)}</span>
+            </span>
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="hidden sm:inline-flex items-center gap-1 text-[#1d9bf0] hover:underline font-medium"
+            >
+              <span>Open on X</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+};

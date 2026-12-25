@@ -1,0 +1,488 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Filter,
+  Loader2,
+  Shield,
+  ShieldOff,
+  Sparkles,
+} from "lucide-react";
+import { api, ApiError } from "../api";
+import type { CuratedTweet, FilterRule, PeekMode, ThreadScoreEvent } from "../types";
+import { evaluateThread, evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
+import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
+import { tweetUrl } from "../utils/format";
+import { TweetCard } from "./TweetCard";
+
+interface ThreadModalProps {
+  tweetId: string | null;
+  filters: FilterRule[];
+  localPrefs: LocalFilterPrefs;
+  filterComments: boolean;
+  infiniteScroll: boolean;
+  defaultPeekMode: PeekMode;
+  threadScoreEvent: ThreadScoreEvent | null;
+  onToggleFilterComments: (enabled: boolean) => Promise<void>;
+  onClose: () => void;
+  onOpenAuthor: (handle: string) => void;
+  onOpenSearch: (q: string) => void;
+  onOpenImage: (images: string[], idx: number) => void;
+}
+
+export const ThreadModal: React.FC<ThreadModalProps> = ({
+  tweetId,
+  filters,
+  localPrefs,
+  filterComments,
+  infiniteScroll,
+  defaultPeekMode,
+  threadScoreEvent,
+  onToggleFilterComments,
+  onClose,
+  onOpenAuthor,
+  onOpenSearch,
+  onOpenImage,
+}) => {
+  const [tweets, setTweets] = useState<CuratedTweet[]>([]);
+  const [focalTweetId, setFocalTweetId] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [togglingComments, setTogglingComments] = useState(false);
+  const [scoringProgress, setScoringProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [deferredReplyIds, setDeferredReplyIds] = useState<string[]>([]);
+  const [scoringMoreReplies, setScoringMoreReplies] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [replyPeekMode, setReplyPeekMode] = useState<PeekMode>(defaultPeekMode);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setReplyPeekMode(defaultPeekMode);
+  }, [tweetId, defaultPeekMode]);
+
+  useEffect(() => {
+    if (!tweetId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setTweets([]);
+    setFocalTweetId(tweetId);
+    setNextCursor(null);
+    setScoringProgress(null);
+    setDeferredReplyIds([]);
+
+    api
+      .getThread(tweetId)
+      .then((res) => {
+        if (cancelled) return;
+        setTweets(res.tweets);
+        setFocalTweetId(res.focal_tweet_id || tweetId);
+        setNextCursor(res.next_cursor);
+        setDeferredReplyIds(res.reply_scoring?.deferred_reply_ids || []);
+        if (res.reply_scoring && res.reply_scoring.pending_async > 0) {
+          setScoringProgress({
+            completed: 0,
+            total: res.reply_scoring.pending_async,
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof ApiError ? err.message : "Failed to load thread");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tweetId]);
+
+  // Apply real-time SSE score updates for this thread's replies
+  useEffect(() => {
+    if (!tweetId || !threadScoreEvent || threadScoreEvent.tweet_id !== tweetId) return;
+
+    if (threadScoreEvent.kind === "start") {
+      if (typeof threadScoreEvent.total === "number" && threadScoreEvent.total > 0) {
+        setScoringProgress({ completed: 0, total: threadScoreEvent.total });
+      }
+      return;
+    }
+
+    if (threadScoreEvent.updates && Object.keys(threadScoreEvent.updates).length > 0) {
+      const updates = threadScoreEvent.updates;
+      setTweets((prev) =>
+        prev.map((t) => {
+          const patch = updates[t.id];
+          if (!patch) return t;
+          return {
+            ...t,
+            scores: patch.scores,
+            local_reasons: patch.local_reasons,
+            matches: patch.matches,
+          };
+        })
+      );
+    }
+
+    if (threadScoreEvent.kind === "update") {
+      if (typeof threadScoreEvent.total === "number" && threadScoreEvent.total > 0) {
+        setScoringProgress({
+          completed: threadScoreEvent.completed ?? 0,
+          total: threadScoreEvent.total,
+        });
+      }
+    } else if (threadScoreEvent.kind === "complete") {
+      setScoringProgress(null);
+    }
+  }, [tweetId, threadScoreEvent]);
+
+  const loadMoreReplies = useCallback(async (): Promise<InfiniteScrollLoadResult> => {
+    if (!tweetId || !nextCursor || loadingMore) {
+      return { nextCursor };
+    }
+    setLoadingMore(true);
+    try {
+      const prevIds = new Set(tweets.map((t) => t.id));
+      const res = await api.getThread(tweetId, nextCursor);
+      const added = res.tweets.filter((t) => !prevIds.has(t.id));
+      const nextTweets = [...tweets, ...added];
+      setTweets(nextTweets);
+      setNextCursor(res.next_cursor);
+      if (res.reply_scoring?.deferred_reply_ids?.length) {
+        setDeferredReplyIds((prev) => Array.from(new Set([...prev, ...res.reply_scoring.deferred_reply_ids!])));
+      }
+      if (res.reply_scoring && res.reply_scoring.pending_async > 0) {
+        setScoringProgress({
+          completed: 0,
+          total: res.reply_scoring.pending_async,
+        });
+      }
+      const visibleAddedCount = !filterComments
+        ? added.length
+        : evaluateTimeline(added, filters, localPrefs, replyPeekMode).visible.length;
+      return { nextCursor: res.next_cursor, addedVisibleCount: visibleAddedCount };
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [tweetId, nextCursor, loadingMore, tweets, filters, localPrefs, filterComments, replyPeekMode]);
+
+  const handleScoreDeferredReplies = async () => {
+    if (!tweetId || scoringMoreReplies || deferredReplyIds.length === 0) return;
+    const batch = deferredReplyIds.slice(0, 20);
+    setScoringMoreReplies(true);
+    try {
+      const res = await api.scoreThreadReplies(tweetId, batch);
+      if (res.tweets.length > 0) {
+        const byId = new Map(res.tweets.map((t) => [t.id, t]));
+        setTweets((prev) => prev.map((t) => byId.get(t.id) ?? t));
+      }
+      setDeferredReplyIds((prev) => prev.slice(batch.length));
+      if (res.reply_scoring && res.reply_scoring.pending_async > 0) {
+        setScoringProgress({ completed: 0, total: res.reply_scoring.pending_async });
+      }
+    } finally {
+      setScoringMoreReplies(false);
+    }
+  };
+
+  const replyScroll = useInfiniteScroll({
+    enabled: Boolean(tweetId) && infiniteScroll && !loading,
+    nextCursor,
+    loading: loadingMore,
+    onLoadMore: loadMoreReplies,
+    resetKey: tweetId || "",
+    rootRef: scrollContainerRef,
+  });
+
+  const handleToggleCommentsClick = async () => {
+    if (!tweetId || togglingComments) return;
+    const nextEnabled = !filterComments;
+    setTogglingComments(true);
+    try {
+      await onToggleFilterComments(nextEnabled);
+      if (nextEnabled) {
+        const replyIds = tweets.filter((t) => t.id !== (focalTweetId || tweetId)).map((t) => t.id);
+        if (replyIds.length > 0) {
+          const res = await api.scoreThreadReplies(tweetId, replyIds);
+          if (res.tweets.length > 0) {
+            const byId = new Map(res.tweets.map((t) => [t.id, t]));
+            setTweets((prev) => prev.map((t) => byId.get(t.id) ?? t));
+          }
+          if (res.reply_scoring && res.reply_scoring.pending_async > 0) {
+            setScoringProgress({
+              completed: 0,
+              total: res.reply_scoring.pending_async,
+            });
+          }
+        }
+      }
+    } finally {
+      setTogglingComments(false);
+    }
+  };
+
+  const threadEval = useMemo(
+    () => evaluateThread(tweets, focalTweetId, filters, localPrefs, filterComments, replyPeekMode),
+    [tweets, focalTweetId, filters, localPrefs, filterComments, replyPeekMode]
+  );
+
+  if (!tweetId) return null;
+
+  const root = threadEval.focal?.tweet ?? tweets[0];
+  const totalReplies = threadEval.replies.all.length;
+  const peekButtons: Array<{ mode: PeekMode; label: string; icon: React.ReactNode }> = [
+    { mode: "clean", label: "Clean", icon: <EyeOff className="w-3 h-3" /> },
+    { mode: "peek", label: "Peek Filtered", icon: <Eye className="w-3 h-3" /> },
+    { mode: "only", label: "Only Filtered", icon: <Filter className="w-3 h-3" /> },
+  ];
+
+  return (
+    <div
+      ref={scrollContainerRef}
+      className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs flex justify-center overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[620px] min-h-screen xc-bg border-x xc-border flex flex-col"
+      >
+        <header className="sticky top-0 z-10 xc-header border-b xc-border px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-full xc-hover xc-text cursor-pointer"
+              aria-label="Close thread"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <h2 className="text-base font-extrabold xc-text truncate">Post & Replies</h2>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={togglingComments}
+              onClick={handleToggleCommentsClick}
+              aria-pressed={filterComments}
+              title="Toggle Jev & local filtering for replies in threads"
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                filterComments
+                  ? "bg-[#1d9bf0]/15 border-[#1d9bf0]/40 text-[#1d9bf0]"
+                  : "xc-elevated xc-border xc-muted hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {filterComments ? <Shield className="w-3 h-3" /> : <ShieldOff className="w-3 h-3" />}
+              <span>Filter replies: {filterComments ? "On" : "Off"}</span>
+            </button>
+
+            {root && (
+              <a
+                href={tweetUrl(root.author.screenName, root.id)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-bold text-[#1d9bf0] flex items-center gap-1 hover:underline"
+              >
+                <span className="hidden sm:inline">Open on X</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </div>
+        </header>
+
+        {loading ? (
+          <div className="py-16 text-center xc-muted text-sm">Loading conversation…</div>
+        ) : error ? (
+          <div className="m-4 p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+            {error}
+          </div>
+        ) : (
+          <div>
+            {/* Focal Post — Always Visible */}
+            {threadEval.focal && (
+              <div className="border-b-4 xc-border">
+                <TweetCard
+                  item={threadEval.focal}
+                  isFocalPost
+                  onOpenThread={() => {}}
+                  onOpenAuthor={(h) => {
+                    onClose();
+                    onOpenAuthor(h);
+                  }}
+                  onOpenSearch={(q) => {
+                    onClose();
+                    onOpenSearch(q);
+                  }}
+                  onOpenImage={onOpenImage}
+                />
+              </div>
+            )}
+
+            {/* Replies Filter Bar */}
+            <div className="px-4 py-2.5 border-b xc-border xc-elevated flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {filterComments ? (
+                  <div
+                    className="inline-flex items-center p-0.5 rounded-full border xc-border xc-bg"
+                    role="group"
+                    aria-label="Reply filter visibility mode"
+                  >
+                    {peekButtons.map((btn) => {
+                      const active = replyPeekMode === btn.mode;
+                      return (
+                        <button
+                          key={btn.mode}
+                          type="button"
+                          onClick={() => setReplyPeekMode(btn.mode)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer ${
+                            active
+                              ? "bg-[#1d9bf0] text-white shadow-sm"
+                              : "xc-muted hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {btn.icon}
+                          <span>{btn.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="text-xs font-bold xc-muted">Replies (filtering paused)</span>
+                )}
+
+                <span className="text-xs xc-muted font-medium">
+                  {filterComments ? (
+                    <>
+                      <strong className="xc-text">{threadEval.replies.shownCount}</strong> replies shown ·{" "}
+                      <strong className={threadEval.replies.filteredCount > 0 ? "text-amber-400" : "xc-text"}>
+                        {threadEval.replies.filteredCount}
+                      </strong>{" "}
+                      filtered
+                    </>
+                  ) : (
+                    <>
+                      <strong className="xc-text">{totalReplies}</strong> replies
+                    </>
+                  )}
+                </span>
+              </div>
+
+              {scoringProgress && (
+                <div className="flex items-center gap-2 text-[11px] text-[#1d9bf0]">
+                  <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                  <span>
+                    Jev filtering replies ({scoringProgress.completed}/{scoringProgress.total})…
+                  </span>
+                </div>
+              )}
+
+              {filterComments && deferredReplyIds.length > 0 && !scoringProgress && (
+                <div className="flex items-center justify-between gap-2 text-[11px] xc-muted">
+                  <span>
+                    Scored first batch ({deferredReplyIds.length} additional{" "}
+                    {deferredReplyIds.length === 1 ? "reply" : "replies"} unscored to save tokens).
+                  </span>
+                  <button
+                    type="button"
+                    disabled={scoringMoreReplies}
+                    onClick={() => void handleScoreDeferredReplies()}
+                    className="font-bold text-[#1d9bf0] hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {scoringMoreReplies
+                      ? "Scoring…"
+                      : `Score next ${Math.min(20, deferredReplyIds.length)}`}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Replies List */}
+            {totalReplies === 0 ? (
+              <div className="py-10 text-center text-xs xc-muted">No replies loaded for this post yet.</div>
+            ) : threadEval.replies.visible.length === 0 ? (
+              <div className="m-4 p-6 rounded-2xl border xc-border xc-elevated text-center">
+                <p className="text-sm font-bold xc-text">
+                  {replyPeekMode === "only"
+                    ? "No replies were caught by your active filters"
+                    : "All loaded replies are hidden by your active filters"}
+                </p>
+                {replyPeekMode === "clean" && threadEval.replies.filteredCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setReplyPeekMode("peek")}
+                    className="mt-3 px-4 py-1.5 rounded-full border xc-border xc-text text-xs font-bold xc-hover cursor-pointer"
+                  >
+                    Peek {threadEval.replies.filteredCount} Filtered Replies
+                  </button>
+                )}
+              </div>
+            ) : (
+              threadEval.replies.visible.map((item) => (
+                <TweetCard
+                  key={item.tweet.id}
+                  item={item}
+                  onOpenThread={() => {}}
+                  onOpenAuthor={(h) => {
+                    onClose();
+                    onOpenAuthor(h);
+                  }}
+                  onOpenSearch={(q) => {
+                    onClose();
+                    onOpenSearch(q);
+                  }}
+                  onOpenImage={onOpenImage}
+                />
+              ))
+            )}
+
+            {/* Infinite scroll sentinel & Load more fallback for replies */}
+            {nextCursor && (
+              <div className="p-4 text-center border-t xc-border">
+                <div ref={replyScroll.sentinelRef} className="h-1 w-full" aria-hidden="true" />
+                {replyScroll.pausedReason ? (
+                  <div
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs ${
+                      replyScroll.isErrorPause
+                        ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                        : "xc-elevated xc-border xc-muted"
+                    }`}
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{replyScroll.pausedReason}</span>
+                    <button
+                      type="button"
+                      onClick={() => void replyScroll.loadNextBatch()}
+                      className="underline font-bold text-[#1d9bf0] cursor-pointer"
+                    >
+                      {replyScroll.isErrorPause ? "Retry" : "Load next batch"}
+                    </button>
+                  </div>
+                ) : loadingMore ? (
+                  <div className="inline-flex items-center gap-2 text-xs xc-muted py-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1d9bf0]" />
+                    <span>Loading & filtering next batch…</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => void replyScroll.loadNextBatch()}
+                    className="px-5 py-2 rounded-full border xc-border text-xs font-bold text-[#1d9bf0] xc-hover cursor-pointer"
+                  >
+                    Load next batch of replies
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

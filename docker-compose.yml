@@ -1,0 +1,71 @@
+services:
+  clean-x:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: clean-x
+    restart: unless-stopped
+    # Bind to localhost only by default. Omit or comment out `ports:` entirely when
+    # running strictly behind SWAG's Docker network (`proxynet`) — especially if enabling
+    # TRUSTED_PROXY_AUTH=true (never expose the port directly to untrusted networks!).
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      DATA_DIR: "/data"
+      # Set APP_PUBLIC_URL explicitly when running behind SWAG/reverse proxy for OIDC & invite links
+      APP_PUBLIC_URL: "${APP_PUBLIC_URL:-https://clean-x.yourdomain.com}"
+      APP_SECRET_KEY: "${APP_SECRET_KEY:-}"
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
+      ENABLE_API_DOCS: "${ENABLE_API_DOCS:-false}"
+
+      # Local & Household Auth
+      LOCAL_AUTH_ENABLED: "${LOCAL_AUTH_ENABLED:-true}"
+      TRUSTED_PROXY_AUTH: "${TRUSTED_PROXY_AUTH:-false}"
+      TRUSTED_PROXY_ADMIN_GROUP: "${TRUSTED_PROXY_ADMIN_GROUP:-admins}"
+
+      # OIDC (Authelia / Authentik / Pocket ID)
+      OIDC_ENABLED: "${OIDC_ENABLED:-false}"
+      OIDC_ISSUER_URL: "${OIDC_ISSUER_URL:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-clean-x}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      OIDC_SCOPES: "${OIDC_SCOPES:-openid profile email groups}"
+      OIDC_DISPLAY_NAME: "${OIDC_DISPLAY_NAME:-Authelia}"
+      OIDC_ADMIN_GROUP: "${OIDC_ADMIN_GROUP:-admins}"
+      OIDC_AUTO_REGISTER: "${OIDC_AUTO_REGISTER:-true}"
+
+      # TypeSafe Jev (shared household key — can also be set via Admin Settings UI)
+      TYPESAFE_API_KEY: "${TYPESAFE_API_KEY:-}"
+      TYPESAFE_MODEL: "${TYPESAFE_MODEL:-jev-latest}"
+      TYPESAFE_BASE_URL: "${TYPESAFE_BASE_URL:-https://api.typesafe.ai}"
+      JEV_MAX_CONCURRENCY: "${JEV_MAX_CONCURRENCY:-8}"
+
+      # Optional BYO LLM for AI-Generated Digests (can also be configured in Admin Settings UI)
+      DIGEST_LLM_PROVIDER: "${DIGEST_LLM_PROVIDER:-}"
+      DIGEST_LLM_API_KEY: "${DIGEST_LLM_API_KEY:-}"
+      DIGEST_LLM_MODEL: "${DIGEST_LLM_MODEL:-}"
+      DIGEST_LLM_BASE_URL: "${DIGEST_LLM_BASE_URL:-}"
+      ALLOW_PRIVATE_LLM_BASE_URLS: "${ALLOW_PRIVATE_LLM_BASE_URLS:-false}"
+
+      # X.com / twitter-cli
+      REFRESH_COOLDOWN_SECONDS: "${REFRESH_COOLDOWN_SECONDS:-30}"
+      DEFAULT_FETCH_COUNT: "${DEFAULT_FETCH_COUNT:-50}"
+      ALLOW_LOCAL_BROWSER_COOKIES: "false"
+    volumes:
+      - clean_x_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - proxynet
+
+volumes:
+  clean_x_data:
+
+networks:
+  # Attach to your existing LinuxServer.io SWAG proxy network
+  proxynet:
+    external: true

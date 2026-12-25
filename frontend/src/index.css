@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="lights-out"] {
+  --bg-primary: #000000;
+  --bg-elevated: #16181c;
+  --bg-card-subtle: #0c0e12;
+  --bg-hover: rgba(255, 255, 255, 0.04);
+  --bg-header: rgba(0, 0, 0, 0.75);
+  --border: #2f3336;
+  --border-subtle: #202327;
+  --text-primary: #e7e9ea;
+  --text-secondary: #71767b;
+  --accent: #1d9bf0;
+  --accent-hover: #1a8cd8;
+  --switch-off: #333639;
+  color-scheme: dark;
+}
+
+[data-theme="dim"] {
+  --bg-primary: #15202b;
+  --bg-elevated: #1e2732;
+  --bg-card-subtle: #192430;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-header: rgba(21, 32, 43, 0.82);
+  --border: #38444d;
+  --border-subtle: #2c3843;
+  --text-primary: #f7f9f9;
+  --text-secondary: #8b98a5;
+  --accent: #1d9bf0;
+  --accent-hover: #1a8cd8;
+  --switch-off: #38444d;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg-primary: #ffffff;
+  --bg-elevated: #f7f9f9;
+  --bg-card-subtle: #f4f6f8;
+  --bg-hover: rgba(15, 20, 25, 0.035);
+  --bg-header: rgba(255, 255, 255, 0.85);
+  --border: #eff3f4;
+  --border-subtle: #e2e8ec;
+  --text-primary: #0f1419;
+  --text-secondary: #536471;
+  --accent: #1d9bf0;
+  --accent-hover: #1a8cd8;
+  --switch-off: #cbd5e1;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.xc-bg {
+  background-color: var(--bg-primary);
+}
+
+.xc-elevated {
+  background-color: var(--bg-elevated);
+}
+
+.xc-header {
+  background-color: var(--bg-header);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.xc-border {
+  border-color: var(--border);
+}
+
+.xc-text {
+  color: var(--text-primary);
+}
+
+.xc-muted {
+  color: var(--text-secondary);
+}
+
+.xc-hover:hover {
+  background-color: var(--bg-hover);
+}
+
+/* PWA standalone safe-area inset helpers (iOS notch / Dynamic Island & home indicator) */
+.xc-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.xc-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.xc-pb-mobile-nav {
+  padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Clean On/Off switch inactive track */
+.xc-switch-off {
+  background-color: var(--switch-off);
+}
+
+/* Scrollbar polish */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
