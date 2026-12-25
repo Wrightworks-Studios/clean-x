@@ -329,6 +329,29 @@ MIGRATIONS: list[tuple[int, str]] = [
             ON tweet_translations(target_lang, tweet_id);
         """,
     ),
+    (
+        8,
+        """
+        ALTER TABLE digest_profiles ADD COLUMN preset_key TEXT;
+        ALTER TABLE digest_profiles ADD COLUMN topic_rule TEXT NOT NULL DEFAULT '';
+        ALTER TABLE digest_profiles ADD COLUMN digest_rule_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE digest_profiles ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE digest_profiles ADD COLUMN schedule_mode TEXT NOT NULL DEFAULT 'manual';
+        ALTER TABLE digest_profiles ADD COLUMN schedule_time TEXT NOT NULL DEFAULT '07:30';
+        ALTER TABLE digest_profiles ADD COLUMN schedule_second_time TEXT NOT NULL DEFAULT '18:00';
+        ALTER TABLE digest_profiles ADD COLUMN schedule_timezone TEXT NOT NULL DEFAULT 'UTC';
+        ALTER TABLE digest_profiles ADD COLUMN last_scheduled_run_at TEXT;
+        ALTER TABLE digest_profiles ADD COLUMN last_scheduled_status TEXT;
+        ALTER TABLE digest_profiles ADD COLUMN last_scheduled_note TEXT;
+
+        ALTER TABLE user_digests ADD COLUMN collected_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE user_digests ADD COLUMN matched_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE user_digests ADD COLUMN trigger_source TEXT NOT NULL DEFAULT 'manual';
+
+        CREATE INDEX IF NOT EXISTS idx_digest_profiles_schedule
+            ON digest_profiles(enabled, schedule_mode);
+        """,
+    ),
 ]
 
 

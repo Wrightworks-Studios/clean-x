@@ -94,10 +94,10 @@ def test_v1_to_v2_sqlite_migration_preserves_existing_data(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    # Initializing Database runs migrations 2, 3, 4, 5, 6, and 7 automatically
+    # Initializing Database runs migrations 2..8 automatically
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
 
     user_row = db.fetch_one("SELECT * FROM users WHERE id = 'u1'")
     assert user_row is not None
@@ -351,18 +351,18 @@ async def test_jev_vision_multipart_splitting_fallback_and_bounded_backfill(app_
     assert summary.vision_calls == 1  # only t_with_media succeeded via vision
     assert summary.vision_fallbacks == 2  # t_broken (404 fetch) + t_reject (HTTP 400 from TypeSafe)
 
-    # Plain text tweet got ONE text-only call (no vision header, bundled all filters + digest)
+    # Plain text tweet got ONE text-only call (no vision header, 2 filter questions; 0 digest questions with 0 profiles!)
     plain_calls = [r for r in jev_requests if r["body"]["state"]["tweet"]["text"] == "Pure text engineering update"]
     assert len(plain_calls) == 1
     assert plain_calls[0]["multipart"] is False
-    assert len(plain_calls[0]["body"]["questions"]) == 4  # 2 filters + topic + signal
+    assert len(plain_calls[0]["body"]["questions"]) == 2  # 2 filters only (0 digest profiles)
 
-    # Media tweet got SPLIT: 1 text-only call (text filter + digest) + 1 multipart Vision call (vision filter only)
+    # Media tweet got SPLIT: 1 text-only call (text filter only) + 1 multipart Vision call (vision filter only)
     pic_calls = [r for r in jev_requests if r["body"]["state"]["tweet"]["text"] == "Look at this screenshot"]
     assert len(pic_calls) == 2
     pic_text_call = next(r for r in pic_calls if not r["multipart"])
     pic_vis_call = next(r for r in pic_calls if r["multipart"])
-    assert len(pic_text_call["body"]["questions"]) == 3  # text filter + topic + signal
+    assert len(pic_text_call["body"]["questions"]) == 1  # text filter only (0 digest profiles)
     assert len(pic_vis_call["body"]["questions"]) == 1  # vision filter only
     assert len(pic_vis_call["parts"]) == 3  # request + 2 image thumbnails
 

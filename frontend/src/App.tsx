@@ -70,6 +70,8 @@ export const App: React.FC = () => {
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
   const [settingsTab, setSettingsTab] = useState<"x" | "jev" | "account" | "admin">("x");
   const [digestPreview, setDigestPreview] = useState<DigestResponse | null>(null);
+  const [digestRefreshTick, setDigestRefreshTick] = useState(0);
+  const [allowBackgroundRefresh, setAllowBackgroundRefresh] = useState(true);
 
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -226,6 +228,9 @@ export const App: React.FC = () => {
       .getSettings()
       .then((s) => {
         setTranslationConfigured(Boolean(s.translation?.llm_configured ?? s.digest_llm?.configured));
+        if (typeof s.allow_background_refresh === "boolean") {
+          setAllowBackgroundRefresh(s.allow_background_refresh);
+        }
       })
       .catch(() => {
         // ignore transient error; feed responses also update translationConfigured
@@ -422,6 +427,44 @@ export const App: React.FC = () => {
     es.addEventListener("backfill_error", () => {
       setProgressLabel(null);
       setProgressPct(null);
+    });
+
+    es.addEventListener("digest_backfill_start", (ev) => {
+      try {
+        const d = JSON.parse((ev as MessageEvent).data);
+        setProgressLabel(`Jev sorting "${d.profile_name}" across ${d.total} recent posts…`);
+        setProgressPct(15);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("digest_backfill_progress", (ev) => {
+      try {
+        const d = JSON.parse((ev as MessageEvent).data);
+        const pct = d.total > 0 ? Math.round((d.completed / d.total) * 100) : 100;
+        setProgressLabel(`Jev digest sorting ${d.completed}/${d.total}…`);
+        setProgressPct(pct);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("digest_backfill_complete", () => {
+      setProgressLabel(null);
+      setProgressPct(null);
+      setDigestRefreshTick((n) => n + 1);
+      void loadDigestPreview();
+    });
+
+    es.addEventListener("digest_backfill_error", () => {
+      setProgressLabel(null);
+      setProgressPct(null);
+    });
+
+    es.addEventListener("digest_generated", () => {
+      setDigestRefreshTick((n) => n + 1);
+      void loadDigestPreview();
     });
 
     es.addEventListener("thread_scoring_start", (ev) => {
@@ -875,6 +918,10 @@ export const App: React.FC = () => {
 
           {section === "digest" && (
             <DigestPage
+              user={user}
+              onUserUpdated={setUser}
+              allowBackgroundRefresh={allowBackgroundRefresh}
+              digestRefreshTick={digestRefreshTick}
               onOpenThread={openThreadOverlay}
               onOpenAuthor={openAuthorOverlay}
               onOpenSearch={openSearchWith}

@@ -16,7 +16,7 @@ from app.config import load_settings
 from app.db import MIGRATIONS, Database
 from app.digest import MAX_DIGEST_TWEET_CHARS, resolve_digest_llm_config
 from app.digest_llm import DigestLLMClient, DigestLLMError
-from app.filtering import DIGEST_SIGNAL_HASH, DIGEST_TOPIC_HASH
+from app.filtering import DIGEST_SIGNAL_HASH
 from conftest import make_sample_tweet, setup_admin
 
 
@@ -253,16 +253,15 @@ def test_ai_digest_generation_providers_filters_caps_history_and_bearer_token(ap
     ]
     app.state.twitter.cache_tweets(alice["id"], "for-you", tweets)
 
-    # Store Jev scores in SQLite (rage_1 & rage_2 caught at 0.94; essay_1 & clean_* high-signal AI)
+    # Store Jev scores in SQLite (rage_1 & rage_2 caught at 0.94; essay_1 & clean_* high-signal)
     for tid in ("rage_1", "rage_2"):
         app.state.filter_engine._store_scores(
             tweet_id=tid,
             requested_model="jev-latest",
             resolved_model="jev-1.16.0",
-            key_to_hash={"q0": flt["rule_hash"], "t": DIGEST_TOPIC_HASH, "s": DIGEST_SIGNAL_HASH},
+            key_to_hash={"q0": flt["rule_hash"], "s": DIGEST_SIGNAL_HASH},
             answers={
                 "q0": {"type": "noul", "noul": 0.94},
-                "t": {"type": "choice", "choice": "ai", "confidence": 0.9, "probabilities": {"ai": 0.9}},
                 "s": {"type": "score", "score": 2.9, "confidence": 0.9, "legend": {"0": "0", "1": "1", "2": "2", "3": "3"}},
             },
         )
@@ -271,10 +270,9 @@ def test_ai_digest_generation_providers_filters_caps_history_and_bearer_token(ap
             tweet_id=tid,
             requested_model="jev-latest",
             resolved_model="jev-1.16.0",
-            key_to_hash={"q0": flt["rule_hash"], "t": DIGEST_TOPIC_HASH, "s": DIGEST_SIGNAL_HASH},
+            key_to_hash={"q0": flt["rule_hash"], "s": DIGEST_SIGNAL_HASH},
             answers={
                 "q0": {"type": "noul", "noul": 0.05},
-                "t": {"type": "choice", "choice": "ai", "confidence": 0.9, "probabilities": {"ai": 0.9}},
                 "s": {"type": "score", "score": 2.6, "confidence": 0.85, "legend": {"0": "0", "1": "1", "2": "2", "3": "3"}},
             },
         )
@@ -422,22 +420,25 @@ def test_multiple_named_digest_profiles_crud_generation_and_history_isolation(ap
         [make_sample_tweet(f"p_{i}", f"Self-hosted Docker & AI post #{i}") for i in range(15)],
     )
 
-    # Auto-seeds default "AI, Tech & Markets" profile on first read
+    # Brand-new users start with 0 digest profiles (NO hardcoded auto-seeded AI/Tech profile!)
     init_res = alice_client.get("/api/digest/profiles")
     assert init_res.status_code == 200
-    init_profiles = init_res.json()["profiles"]
-    assert len(init_profiles) == 1
-    default_prof = init_profiles[0]
-    assert default_prof["name"] == "AI, Tech & Markets"
+    assert init_res.json()["profiles"] == []
+    assert len(init_res.json()["presets"]) == 8
 
-    # Cannot delete the sole remaining profile
-    assert alice_client.delete(f"/api/digest/profiles/{default_prof['id']}").status_code == 400
+    # Add optional starter preset ("AI & Machine Learning")
+    preset_res = alice_client.post("/api/digest/presets/ai_ml")
+    assert preset_res.status_code == 201, preset_res.text
+    default_prof = preset_res.json()["profile"]
+    assert default_prof["name"] == "AI & Machine Learning"
+    assert default_prof["preset_key"] == "ai_ml"
 
-    # Create a second named profile ("Homelab & Dev Tools")
+    # Create a second custom named profile ("Homelab & Dev Tools")
     create_res = alice_client.post(
         "/api/digest/profiles",
         json={
             "name": "Homelab & Dev Tools",
+            "topic_rule": "Homelab, Docker, self-hosting, and developer tools",
             "custom_instructions": "Focus on homelab, Docker, self-hosting, and developer tools.",
             "style": "brief",
             "window_hours": 48,
@@ -467,12 +468,12 @@ def test_multiple_named_digest_profiles_crud_generation_and_history_isolation(ap
     assert bob_client.get(f"/api/digest/latest?profile_id={homelab_prof['id']}").status_code == 404
     assert bob_client.post("/api/digest/generate", json={"profile_id": homelab_prof["id"]}).status_code == 404
 
-    # Generate for default profile (omitting profile_id defaults to primary profile)
+    # Generate for first profile (omitting profile_id defaults to primary enabled profile)
     g_default = alice_client.post("/api/digest/generate")
     assert g_default.status_code == 200
     d_default = g_default.json()["digest"]
     assert d_default["profile_id"] == default_prof["id"]
-    assert d_default["profile_name"] == "AI, Tech & Markets"
+    assert d_default["profile_name"] == "AI & Machine Learning"
     assert "AI Markets Briefing" in d_default["markdown"]
 
     # Generate for Homelab profile (uses Homelab instructions & max_posts=10)
@@ -500,10 +501,13 @@ def test_multiple_named_digest_profiles_crud_generation_and_history_isolation(ap
     assert latest_default["id"] == d_default["id"]
     assert latest_homelab["id"] == d_homelab["id"]
 
-    # Deleting the custom profile succeeds cleanly and leaves the default profile intact
+    # Deleting both profiles returns user cleanly to 0 profiles
     del_res = alice_client.delete(f"/api/digest/profiles/{homelab_prof['id']}")
     assert del_res.status_code == 200
     assert [p["id"] for p in del_res.json()["profiles"]] == [default_prof["id"]]
+    del_last = alice_client.delete(f"/api/digest/profiles/{default_prof['id']}")
+    assert del_last.status_code == 200
+    assert del_last.json()["profiles"] == []
 
 
 def test_schema_migration_v4_to_v5_preserves_existing_data(tmp_path: Path):
@@ -552,10 +556,10 @@ def test_schema_migration_v4_to_v5_preserves_existing_data(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    # Opening Database triggers migration v4 -> v5 -> v6 -> v7 automatically
+    # Opening Database triggers migration v4 -> v5 -> v6 -> v7 -> v8 automatically
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version ASC")]
-    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
 
     user_row = db.fetch_one("SELECT * FROM users WHERE id = 'u-v4'")
     assert user_row is not None

@@ -3,10 +3,36 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import re
 
 from pydantic import BaseModel, Field, field_validator
 
 from .filtering import DEFAULT_THRESHOLD
+
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def _validate_hhmm(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if not _HHMM_RE.match(cleaned):
+        raise ValueError("Time must be formatted as 24-hour HH:MM (e.g. 07:30 or 18:00)")
+    return cleaned
+
+
+def _validate_iana_timezone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if not cleaned or len(cleaned) > 64:
+        raise ValueError("Timezone must be a valid IANA timezone name (e.g. America/Denver or UTC)")
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise ValueError(f"Unknown IANA timezone: '{cleaned}'") from exc
+    return cleaned
 
 
 class UserPublic(BaseModel):
@@ -191,6 +217,7 @@ class DigestSettingsUpdate(BaseModel):
 
 class DigestProfileCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    topic_rule: str = Field(default="", max_length=1000)
     custom_instructions: str = Field(default="", max_length=2000)
     style: Literal["brief", "executive", "detailed"] = "executive"
     window_hours: int = Field(default=24, ge=1, le=168)
@@ -198,10 +225,31 @@ class DigestProfileCreateRequest(BaseModel):
     exclude_filtered: bool = True
     max_posts: int = Field(default=45, ge=5, le=80)
     reasoning_effort: Literal["inherit", "default", "none", "low", "medium", "high", "max"] = "inherit"
+    enabled: bool = True
+    schedule_mode: Literal["manual", "every_6h", "daily", "twice_daily"] = "manual"
+    schedule_time: str = Field(default="07:30", max_length=5)
+    schedule_second_time: str = Field(default="18:00", max_length=5)
+    schedule_timezone: str = Field(default="UTC", max_length=64)
+    preset_key: str | None = Field(default=None, max_length=64)
+
+    @field_validator("schedule_time", "schedule_second_time")
+    @classmethod
+    def _check_hhmm(cls, v: str) -> str:
+        res = _validate_hhmm(v)
+        assert res is not None
+        return res
+
+    @field_validator("schedule_timezone")
+    @classmethod
+    def _check_tz(cls, v: str) -> str:
+        res = _validate_iana_timezone(v)
+        assert res is not None
+        return res
 
 
 class DigestProfileUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
+    topic_rule: str | None = Field(default=None, max_length=1000)
     custom_instructions: str | None = Field(default=None, max_length=2000)
     style: Literal["brief", "executive", "detailed"] | None = None
     window_hours: int | None = Field(default=None, ge=1, le=168)
@@ -209,7 +257,39 @@ class DigestProfileUpdateRequest(BaseModel):
     exclude_filtered: bool | None = None
     max_posts: int | None = Field(default=None, ge=5, le=80)
     reasoning_effort: Literal["inherit", "default", "none", "low", "medium", "high", "max"] | None = None
+    enabled: bool | None = None
+    schedule_mode: Literal["manual", "every_6h", "daily", "twice_daily"] | None = None
+    schedule_time: str | None = Field(default=None, max_length=5)
+    schedule_second_time: str | None = Field(default=None, max_length=5)
+    schedule_timezone: str | None = Field(default=None, max_length=64)
     sort_order: int | None = Field(default=None, ge=0, le=1000)
+
+    @field_validator("schedule_time", "schedule_second_time")
+    @classmethod
+    def _check_opt_hhmm(cls, v: str | None) -> str | None:
+        return _validate_hhmm(v)
+
+    @field_validator("schedule_timezone")
+    @classmethod
+    def _check_opt_tz(cls, v: str | None) -> str | None:
+        return _validate_iana_timezone(v)
+
+
+class DigestPresetAddRequest(BaseModel):
+    schedule_mode: Literal["manual", "every_6h", "daily", "twice_daily"] | None = None
+    schedule_time: str | None = Field(default=None, max_length=5)
+    schedule_second_time: str | None = Field(default=None, max_length=5)
+    schedule_timezone: str | None = Field(default=None, max_length=64)
+
+    @field_validator("schedule_time", "schedule_second_time")
+    @classmethod
+    def _check_preset_hhmm(cls, v: str | None) -> str | None:
+        return _validate_hhmm(v)
+
+    @field_validator("schedule_timezone")
+    @classmethod
+    def _check_preset_tz(cls, v: str | None) -> str | None:
+        return _validate_iana_timezone(v)
 
 
 class DigestGenerateRequest(BaseModel):
@@ -288,6 +368,8 @@ class RefreshFeedRequest(BaseModel):
 class TweetScoreBundle(BaseModel):
     filters: dict[str, float] = Field(default_factory=dict)  # filter_id -> noul probability
     rule_hashes: dict[str, float] = Field(default_factory=dict)  # rule_hash -> noul probability
+    digests: dict[str, float] = Field(default_factory=dict)  # digest_profile_id -> noul probability
+    digest_hashes: dict[str, float] = Field(default_factory=dict)  # digest_rule_hash -> noul probability
     topic: str | None = None
     topic_confidence: float | None = None
     topic_probabilities: dict[str, float] = Field(default_factory=dict)

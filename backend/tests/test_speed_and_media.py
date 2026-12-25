@@ -20,7 +20,7 @@ from app.config import load_settings
 from app.db import MIGRATIONS, Database, utc_now_iso
 from app.filtering import (
     DIGEST_SIGNAL_QUESTION,
-    DIGEST_TOPIC_QUESTION,
+    build_digest_noul_question,
     build_noul_question,
     compute_filter_rule_hash,
 )
@@ -282,7 +282,7 @@ def test_jev_tighter_state_and_prompt_payload_token_savings():
             "state": state,
             "questions": {
                 "q0": q,
-                "q1": DIGEST_TOPIC_QUESTION,
+                "q1": build_digest_noul_question("AI models, software engineering, and markets"),
                 "q2": DIGEST_SIGNAL_QUESTION,
             },
         },
@@ -691,7 +691,7 @@ def test_sqlite_v5_to_v6_migration_preserves_existing_data(tmp_path: Path):
 
     db = Database(db_path)
     versions = [r["version"] for r in db.fetch_all("SELECT version FROM schema_migrations ORDER BY version ASC")]
-    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
 
     row = db.fetch_one("SELECT * FROM users WHERE id = 'u5'")
     assert row is not None

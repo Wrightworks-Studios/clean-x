@@ -143,6 +143,8 @@ export interface QuotedTweet {
 export interface TweetScoreBundle {
   filters: Record<string, number>;
   rule_hashes: Record<string, number>;
+  digests?: Record<string, number>;
+  digest_hashes?: Record<string, number>;
   topic: string | null;
   topic_confidence: number | null;
   topic_probabilities: Record<string, number>;
@@ -181,8 +183,9 @@ export interface CuratedTweet {
   local_reasons: LocalFilterReason[];
   matches?: FilterMatchReason[];
   digest_rank?: number;
+  digest_prob?: number | null;
   digest_topic?: string;
-  digest_signal?: number;
+  digest_signal?: number | null;
   feed_sources?: string[];
 }
 
@@ -272,6 +275,7 @@ export interface DigestResponse {
   feeds: string[];
   stats: {
     scanned_tweets: number;
+    collected_count?: number;
     excluded_by_filters: number;
     unscored_tweets: number;
     digest_items: number;
@@ -279,6 +283,7 @@ export interface DigestResponse {
   };
   themes: DigestTheme[];
   topics: Record<string, CuratedTweet[]>;
+  items?: CuratedTweet[];
   translations?: TranslationMap;
   translate_target_lang?: string;
 }
@@ -288,6 +293,41 @@ export type DigestReasoningEffort = "default" | "none" | "low" | "medium" | "hig
 export type DigestProfileReasoningEffort = "inherit" | DigestReasoningEffort;
 export type DigestStyle = "brief" | "executive" | "detailed";
 export type DigestFeedSource = "both" | "for-you" | "following";
+export type DigestScheduleMode = "manual" | "every_6h" | "daily" | "twice_daily";
+
+export interface DigestPreset {
+  preset_key: string;
+  name: string;
+  category: string;
+  description: string;
+  topic_rule: string;
+  custom_instructions: string;
+  style: DigestStyle;
+  window_hours: number;
+  feed_sources: DigestFeedSource;
+  exclude_filtered: boolean;
+  max_posts: number;
+  digest_rule_hash: string;
+}
+
+export interface DigestProfilePostsResponse {
+  generated_at: string;
+  profile_id: string;
+  profile_name: string;
+  window_hours: number;
+  feeds: string[];
+  stats: {
+    collected_count: number;
+    matched_count: number;
+    excluded_by_filters: number;
+    unscored_count: number;
+    using_unscored_fallback: boolean;
+  };
+  themes: DigestTheme[];
+  posts: CuratedTweet[];
+  translations?: TranslationMap;
+  translate_target_lang?: string;
+}
 
 export interface DigestLLMSettingsInfo {
   configured: boolean;
@@ -309,7 +349,10 @@ export interface DigestLLMSettingsInfo {
 
 export interface DigestProfile {
   id: string;
+  preset_key?: string | null;
   name: string;
+  topic_rule?: string;
+  digest_rule_hash?: string;
   custom_instructions: string;
   style: DigestStyle;
   window_hours: number;
@@ -317,14 +360,23 @@ export interface DigestProfile {
   exclude_filtered: boolean;
   max_posts: number;
   reasoning_effort?: DigestProfileReasoningEffort;
+  enabled?: boolean;
+  schedule_mode?: DigestScheduleMode;
+  schedule_time?: string;
+  schedule_second_time?: string;
+  schedule_timezone?: string;
+  last_scheduled_run_at?: string | null;
+  last_scheduled_status?: string | null;
+  last_scheduled_note?: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
 }
 
 export interface UserDigestSettings {
-  profile_id?: string;
+  profile_id?: string | null;
   name?: string;
+  topic_rule?: string;
   custom_instructions: string;
   style: DigestStyle;
   window_hours: number;
@@ -336,13 +388,29 @@ export interface UserDigestSettings {
 }
 
 export interface SupportingTweetRef {
+  citation_index?: number;
   index: number;
   id: string;
+  author?: {
+    name: string;
+    handle: string;
+    profile_image_url?: string;
+  };
   author_name: string;
   author_handle: string;
   text: string;
+  url?: string;
   created_at_iso: string;
+  metrics?: {
+    likes: number;
+    retweets: number;
+    replies?: number;
+    bookmarks?: number;
+    views: number;
+  };
   topic: string | null;
+  digest_prob?: number | null;
+  signal_score?: number | null;
   signal: number | null;
   likes: number;
   retweets: number;
@@ -356,9 +424,12 @@ export interface GeneratedAiDigest {
   provider: string;
   model: string;
   reasoning_effort?: DigestReasoningEffort;
+  trigger_source?: "manual" | "scheduled";
   prompt_summary: string;
   markdown: string;
   post_count: number;
+  collected_count?: number;
+  matched_count?: number;
   supporting_tweets: SupportingTweetRef[];
   created_at: string;
 }

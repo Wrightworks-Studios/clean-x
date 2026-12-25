@@ -19,6 +19,7 @@ from .config import Settings, load_settings
 from .crypto import CryptoManager
 from .db import Database
 from .digest_llm import DigestLLMClient
+from .digest_scheduler import DigestScheduler
 from .events import EventBus
 from .filtering import FilterEngine
 from .jev_client import JevClient
@@ -152,13 +153,23 @@ def create_app(
         filter_engine,
         events,
     )
+    digest_scheduler = DigestScheduler(
+        cfg,
+        db,
+        crypto,
+        filter_engine,
+        digest_llm,
+        events,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         background_refresh.start()
+        digest_scheduler.start()
         try:
             yield
         finally:
+            await digest_scheduler.stop()
             await background_refresh.stop()
             await jev_client.aclose()
             await filter_engine.aclose()
@@ -183,6 +194,7 @@ def create_app(
     app.state.twitter = twitter_service
     app.state.oidc = oidc_client
     app.state.background_refresh = background_refresh
+    app.state.digest_scheduler = digest_scheduler
     app.state.auth_rate_limiter = AuthRateLimiter()
 
     app.add_middleware(

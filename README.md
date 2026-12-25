@@ -14,7 +14,7 @@ Modern X feeds bury high-signal technical and market insights under rage bait, e
 - **Per-Filter Jev Vision Toggle:** Opt in to visual inspection (`TypeSafe-Danger-Zone-Images: true`) on any individual filter to evaluate up to 2 lightweight image or video thumbnails per media post, with automatic text-only fallback.
 - **Toggleable Comment/Reply Filtering & Instant Peek Modes (`F` shortcut):** Filter replies inside post threads with your active Jev & local rules while keeping the focal post visible. Cycle instantly between **Clean**, **Peek Filtered** (dimmed cards with crisp reason badges), and **Only Filtered** using the `F` shortcut or header toggle.
 - **Guarded Infinite Scroll & Strict Jev Cost Controls:** Rate-limit-guarded pagination (1 bounded batch per scroll gesture, `>=2.5s` cooldown, auto-pause on empty filtered batches), bounded live backfills (max 50 recent posts / 25 media posts with live SSE progress), and a **shared household SQLite score cache** keyed by `(tweet_id, rule_hash, model)` so members sharing presets never pay twice for the same post.
-- **Multi-Profile AI Digests with Reasoning Level Selector:** Create multiple named Digest profiles (e.g., *Quick Morning Brief*, *AI & Markets*, *Deep Weekly Synthesis*) backed by your own **OpenAI / OpenAI-compatible** (OpenAI, OpenRouter, Groq, Together, Ollama), **native DeepSeek** (`deepseek-flash` / `deepseek-v4-pro`), **Anthropic**, or **Google Gemini** key. Pick a **Reasoning Level** (`Auto`, `Off`, `Low`, `Medium`, `High`, `Max`) at the household, personal, or per-profile level, with saved history and Bot API endpoints (`GET /api/digest`, `GET /api/digest/latest`, `POST /api/digest/generate`).
+- **Optional Digest Presets, Cached Background Jev Sorting & Scheduled Editorial Briefings:** Nothing is hardcoded — new users choose from **8 optional Starter Digest Presets** (*AI & Machine Learning*, *Technology & Engineering*, *Stock Market & Economy*, *World News & Geopolitics*, *Startups & Business*, *Science & Space*, *Sports Highlights*, *Gaming & Entertainment*) or create their own custom topic digests. TypeSafe Jev dynamically sorts posts for your enabled digests inside the same single bundled call (zero digest Jev calls if you have 0 digests; shared household `jev_scores` cache keyed by canonical `digest_rule_hash` so multiple household members sharing a preset pay `$0` duplicate spend). Your BYO LLM (**DeepSeek**, **OpenAI / OpenAI-compatible**, **Anthropic**, or **Google Gemini**, with per-profile **Reasoning Level** control) synthesizes matched posts into **newspaper-grade editorial briefings** (TL;DR, themed Top Stories, Worth Reading) with **clickable inline `[1]` citation pills** that open the exact source post & filtered replies inside Clean-X — on demand or on a **timezone-aware schedule** (`Daily`, `Twice daily`, `Every 6h`) with automatic spend guards that skip when zero new matching posts arrived.
 - **AI Auto-Translation with Shared Household SQLite Cache:** Opt-in batched auto-translation (plus 1-click inline translate and `Show original` toggle) for allowed non-target-language posts across timelines, threads, profiles, bookmarks, and search. Reuses your configured AI Digest LLM key with **Reasoning forced Off**, skips filtered/same-language/non-text posts, and caches translations in SQLite (`tweet_translations`) so previously translated posts render instantaneously across your household with zero repeat LLM calls.
 - **Multi-User Household Accounts & Encrypted Per-User X Sessions:** Supports **OIDC** (Authelia / Authentik / Pocket ID with PKCE `S256`, `state`, `nonce`, and JWKS verification), **Local Accounts** (first-run admin setup + single-use invite links), optional **Trusted ForwardAuth**, and **Personal Bearer API Tokens**. Each household member links their own X session cookies encrypted with Fernet at rest.
 - **Installable iOS & Android PWA + Authentic X UI:** 3-column responsive layout with static desktop sidebars and smooth scrolling timeline, **Lights Out** (`#000000`), **Dim** (`#15202B`), and **Light** (`#FFFFFF`) themes, rich media grids + lightbox, **inline video & GIF playback with single most-centered muted autoplay** (`playsInline`, strictly scoped to `https://video.twimg.com`), nested quote-tweet cards, short-TTL cached threads & profiles with instant Back navigation, search, safe-area support for iOS notch/Dynamic Island standalone mode, and **Open on X ↗** click-outs.
@@ -27,8 +27,8 @@ Modern X feeds bury high-signal technical and market insights under rage bait, e
 
 Clean-X is engineered to run for **pennies per month** for a personal or household setup:
 
-- **Timeline & Reply Filtering (TypeSafe Jev):** Jev System One models evaluate all active rules for a tweet in a single bundled call, and the **shared household SQLite cache** ensures every `(tweet_id, rule_hash, model)` is scored once across your entire household. Promoted posts, language exclusions, and muted handles/keywords are filtered locally at `$0` before calling Jev.
-- **Customizable AI Digests & Auto-Translation (BYO LLM):** With **DeepSeek `deepseek-flash`** (or `gpt-4o-mini` / `gemini-2.5-flash`), generating daily executive briefings from bounded top-ranked posts or batch-translating allowed non-English posts (with thinking forced Off) typically costs fractions of a cent, and both past digests and post translations are cached in SQLite so reloading never triggers repeat LLM calls.
+- **Timeline, Reply & Digest Sorting (TypeSafe Jev):** Jev System One models evaluate all active filters plus any enabled digest topic rules in a single bundled call (sending zero digest questions when no digests are enabled), and the **shared household SQLite cache** ensures every `(tweet_id, rule_hash, model)` is scored once across your entire household. Promoted posts, language exclusions, and muted handles/keywords are filtered locally at `$0` before calling Jev, and adding/editing a digest runs a strictly bounded backfill of at most 60 recent non-filtered posts.
+- **Scheduled & On-Demand Editorial AI Briefings + Auto-Translation (BYO LLM):** With **DeepSeek `deepseek-flash`** (or `gpt-4o-mini` / `gemini-2.5-flash`), synthesizing scheduled or on-demand briefings from bounded Jev-matched posts (skipping automatically when 0 new matching posts arrived) or batch-translating allowed non-English posts (with thinking forced Off) typically costs fractions of a cent, and both past briefings and post translations are cached in SQLite.
 
 ---
 
@@ -151,19 +151,29 @@ Provider-specific variables (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_AP
 External bots and scripts can query Jev-ranked digests and saved/generated AI briefings using a personal Bearer token:
 
 ```bash
-# Jev-ranked high-signal digest
-curl -sS "https://clean-x.yourdomain.com/api/digest?hours=24&min_signal=1.5&topics=ai,tech,markets" \
+# List optional Starter Digest Presets (8 built-in topics)
+curl -sS "https://clean-x.yourdomain.com/api/digest/presets" \
+  -H "Authorization: Bearer cx_your_token_here" | jq '.presets[].preset_key'
+
+# 1-click add a Starter Digest Preset (with optional timezone-aware schedule)
+curl -sS -X POST "https://clean-x.yourdomain.com/api/digest/presets/world_news" \
+  -H "Authorization: Bearer cx_your_token_here" \
+  -H "Content-Type: application/json" \
+  -d '{"schedule_mode":"daily","schedule_time":"07:30","schedule_timezone":"America/Denver"}' | jq '.profile.name'
+
+# Jev-ranked high-signal digest across your enabled Digest profiles
+curl -sS "https://clean-x.yourdomain.com/api/digest?hours=24&min_signal=1.5" \
   -H "Authorization: Bearer cx_your_token_here" | jq '.stats, .themes'
 
-# Latest cached AI briefing (optional ?profile_id=; zero LLM calls)
+# Latest cached editorial AI briefing (optional ?profile_id=; zero LLM calls)
 curl -sS "https://clean-x.yourdomain.com/api/digest/latest" \
   -H "Authorization: Bearer cx_your_token_here" | jq -r '.digest.markdown'
 
-# List named Digest profiles
+# List your Digest profiles
 curl -sS "https://clean-x.yourdomain.com/api/digest/profiles" \
   -H "Authorization: Bearer cx_your_token_here" | jq '.profiles[].name'
 
-# Generate a fresh AI briefing (optional profile_id & reasoning_effort overrides)
+# Generate a fresh editorial AI briefing on demand (optional profile_id & reasoning_effort overrides)
 curl -sS -X POST "https://clean-x.yourdomain.com/api/digest/generate" \
   -H "Authorization: Bearer cx_your_token_here" \
   -H "Content-Type: application/json" \

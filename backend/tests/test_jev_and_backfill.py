@@ -35,17 +35,11 @@ async def test_jev_bundled_payload_shared_household_cache_and_backfill(app_facto
                     prob = 0.96 if ("avengers" in tweet_text or "batman" in tweet_text) else 0.04
                 elif "rage bait" in instr:
                     prob = 0.91 if "wake up idiots" in tweet_text else 0.08
+                elif "frontier ai models" in instr or "digest topic" in instr:
+                    prob = 0.94 if "llm" in tweet_text else 0.07
                 else:
                     prob = 0.85 if "cooking" in tweet_text else 0.12
                 answers[q_id] = {"type": "noul", "noul": prob}
-            elif q_type == "choice":
-                topic = "ai" if "llm" in tweet_text else ("markets" if "fed" in tweet_text else "other")
-                answers[q_id] = {
-                    "type": "choice",
-                    "choice": topic,
-                    "confidence": 0.9,
-                    "probabilities": {"ai": 0.9 if topic == "ai" else 0.03, "tech": 0.03, "markets": 0.9 if topic == "markets" else 0.03, "other": 0.04},
-                }
             elif q_type == "score":
                 sig = 2.75 if ("llm" in tweet_text or "fed" in tweet_text) else 0.6
                 answers[q_id] = {
@@ -76,7 +70,7 @@ async def test_jev_bundled_payload_shared_household_cache_and_backfill(app_facto
         json={"invite_code": inv, "username": "bob", "password": "BobPassword123!"},
     ).json()["user"]
 
-    # Both users enable the exact same starter preset: superhero_mcu
+    # Both users enable the exact same starter filter preset AND the same starter digest preset
     r1 = alice_client.post("/api/filters/preset/superhero_mcu")
     assert r1.status_code == 201
     alice_superhero_id = r1.json()["filter"]["id"]
@@ -87,6 +81,13 @@ async def test_jev_bundled_payload_shared_household_cache_and_backfill(app_facto
 
     # Same preset produces identical canonical rule_hash across users!
     assert r1.json()["filter"]["rule_hash"] == r2.json()["filter"]["rule_hash"]
+
+    # Both enable the optional AI & Machine Learning digest preset (shared digest_rule_hash!)
+    dp1 = alice_client.post("/api/digest/presets/ai_ml")
+    assert dp1.status_code == 201
+    dp2 = bob_client.post("/api/digest/presets/ai_ml")
+    assert dp2.status_code == 201
+    assert dp1.json()["profile"]["digest_rule_hash"] == dp2.json()["profile"]["digest_rule_hash"]
 
     # Sample tweets (including a vague quote-tweet of #AvengersDoomsday + Spanish local-filtered tweet)
     t_quote_mcu = make_sample_tweet(
@@ -109,7 +110,7 @@ async def test_jev_bundled_payload_shared_household_cache_and_backfill(app_facto
     alice_row = app.state.db.fetch_one("SELECT * FROM users WHERE id = ?", (alice["id"],))
     bob_row = app.state.db.fetch_one("SELECT * FROM users WHERE id = ?", (bob["id"],))
 
-    # Score for Alice: t_spanish is skipped locally ($0!), t1 & t2 get ONE bundled call each (noul + choice + score = 3 questions!)
+    # Score for Alice: t_spanish is skipped locally ($0!), t1 & t2 get ONE bundled call each (filter noul + digest noul + signal score = 3 questions!)
     sum_alice = await app.state.filter_engine.score_tweets_for_user(
         alice_row, [t_quote_mcu, t_ai, t_spanish], include_digest=True, skip_local_filtered=True
     )
@@ -118,18 +119,18 @@ async def test_jev_bundled_payload_shared_household_cache_and_backfill(app_facto
     assert sum_alice.resolved_model == "jev-1.16.0"
     assert len(api_calls) == 2
 
-    # Verify bundled request sent Noul + Choice + Score together AND included quoted_tweet in state
+    # Verify bundled request sent filter Noul + digest Noul + signal Score together (NO hardcoded Choice!) AND included quoted_tweet in state
     call_for_t1 = next(c for c in api_calls if c["state"]["tweet"]["text"].startswith("No way"))
     assert call_for_t1["state"]["quoted_tweet"]["text"].startswith("First teaser for #AvengersDoomsday")
-    q_types = {q["type"] for q in call_for_t1["questions"].values()}
-    assert q_types == {"noul", "choice", "score"}
+    q_types = sorted(q["type"] for q in call_for_t1["questions"].values())
+    assert q_types == ["noul", "noul", "score"]
 
     # Now score the exact same tweets for Bob -> 100% SHARED HOUSEHOLD CACHE HIT (0 new Jev calls!)
     sum_bob = await app.state.filter_engine.score_tweets_for_user(
         bob_row, [t_quote_mcu, t_ai], include_digest=True, skip_local_filtered=True
     )
     assert sum_bob.scored_via_api == 0
-    assert sum_bob.cache_hits == 6  # 2 tweets * (1 noul + topic + signal)
+    assert sum_bob.cache_hits == 6  # 2 tweets * (1 filter noul + 1 digest noul + 1 signal)
     assert len(api_calls) == 2
 
     # Verify Bob's enriched feed shows the cached superhero score (0.96) for the quote-tweet!

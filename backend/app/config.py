@@ -82,6 +82,9 @@ class Settings:
     background_refresh_inactive_days: int = 7
     background_refresh_batch_count: int = 25
     background_refresh_min_interval_minutes: int = 15
+    allow_scheduled_digests: bool = True
+    digest_scheduler_tick_seconds: int = 60
+    digest_scheduler_inactive_days: int = 14
     thread_cache_ttl_seconds: int = 240
     profile_cache_ttl_seconds: int = 300
     twitter_in_process: bool = True
@@ -173,6 +176,9 @@ def load_settings() -> Settings:
         background_refresh_inactive_days=max(1, _env_int("BACKGROUND_REFRESH_INACTIVE_DAYS", 7)),
         background_refresh_batch_count=max(10, min(50, _env_int("BACKGROUND_REFRESH_BATCH_COUNT", 25))),
         background_refresh_min_interval_minutes=max(5, _env_int("BACKGROUND_REFRESH_MIN_INTERVAL_MINUTES", 15)),
+        allow_scheduled_digests=_env_bool("ALLOW_SCHEDULED_DIGESTS", True),
+        digest_scheduler_tick_seconds=max(5, _env_int("DIGEST_SCHEDULER_TICK_SECONDS", 60)),
+        digest_scheduler_inactive_days=max(1, _env_int("DIGEST_SCHEDULER_INACTIVE_DAYS", 14)),
         thread_cache_ttl_seconds=max(0, min(1800, _env_int("THREAD_CACHE_TTL_SECONDS", 240))),
         profile_cache_ttl_seconds=max(0, min(1800, _env_int("PROFILE_CACHE_TTL_SECONDS", 300))),
         twitter_in_process=_env_bool("TWITTER_IN_PROCESS", True),

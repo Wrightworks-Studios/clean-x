@@ -27,9 +27,12 @@ logger = logging.getLogger(__name__)
 # Strict cost & batching guardrails for background backfill
 MAX_BACKFILL_TEXT_TWEETS = 50
 MAX_BACKFILL_VISION_TWEETS = 25
+MAX_DIGEST_BACKFILL_TWEETS = 60
 
 # Standardized default Jev Noul probability threshold for pure On/Off filtering
 DEFAULT_THRESHOLD = 0.65
+# Jev Noul probability threshold for matching a post to a Digest profile
+DIGEST_MATCH_THRESHOLD = 0.60
 
 # Color palette for quick-created custom filters
 FILTER_COLORS = [
@@ -219,35 +222,26 @@ STARTER_PRESETS: list[dict[str, Any]] = [
 PRESET_BY_KEY = {p["preset_key"]: p for p in STARTER_PRESETS}
 
 
-# Digest metadata questions (bundled in the same /v1/systemone call per tweet!)
-DIGEST_TOPIC_QUESTION: dict[str, Any] = {
-    "type": "choice",
-    "instructions": "Primary domain of this tweet (including `quoted_tweet`)?",
-    "criteria": {
-        "ai": "AI/LLMs, ML models, agents, AI research, GPUs/inference, or AI launches",
-        "tech": "Software engineering, dev tools, OS, cloud, security, hardware, robotics, or non-AI startups",
-        "markets": "Stocks, equities, macro, rates, earnings, VC, M&A, commodities, or economic policy",
-        "other": "Personal, entertainment, sports, politics, memes, lifestyle, or outside AI/tech/markets",
-    },
-}
-
+# Shared topic-agnostic informational signal question (bundled ONLY when user has >=1 enabled digest profile!)
 DIGEST_SIGNAL_QUESTION: dict[str, Any] = {
     "type": "score",
     "instructions": (
-        "Rate informational signal (`tweet.text`, `author`, `quoted_tweet`) "
-        "for tracking meaningful AI, tech, and market news."
+        "Rate the informational substance and newsworthiness of this post "
+        "(`tweet.text`, `author`, `quoted_tweet`) for a curated news briefing."
     ),
     "criteria": [
         "Noise, meme, joke, banter, self-promo, outrage, or vague reaction",
         "Mild opinion or brief reaction without concrete facts or data",
-        "Substantive technical insight, useful tool/repo, benchmark, or notable product update",
-        "Major model/product launch, breakthrough paper, breaking news, major earnings/macro, or primary announcement",
+        "Substantive insight, useful analysis, concrete data/link, or notable update",
+        "Major launch, breaking news, significant research, earnings/policy shift, or authoritative primary announcement",
     ],
 }
 
-# Read-only fallback hashes so scores cached prior to prompt tightening stay 100% warm
-_LEGACY_DIGEST_TOPIC_HASH = "digest_topic_85615a6bf3011ffc"
-_LEGACY_DIGEST_SIGNAL_HASH = "digest_signal_fe475cbf2c7e2fac"
+# Read-only fallback hashes so signal scores cached prior to Digest v2 stay 100% warm
+_LEGACY_DIGEST_SIGNAL_HASHES: tuple[str, ...] = (
+    "digest_signal_117811cdb1ab4136",
+    "digest_signal_fe475cbf2c7e2fac",
+)
 
 # Progressive SSE batching thresholds
 SSE_SCORE_BATCH_SIZE = 4
@@ -270,8 +264,37 @@ def compute_question_hash(question: dict[str, Any], *, include_media: bool = Fal
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:32]
 
 
-DIGEST_TOPIC_HASH = f"digest_topic_{compute_question_hash(DIGEST_TOPIC_QUESTION)[:16]}"
 DIGEST_SIGNAL_HASH = f"digest_signal_{compute_question_hash(DIGEST_SIGNAL_QUESTION)[:16]}"
+
+
+def normalize_digest_topic_rule(topic_rule: str | None) -> str:
+    """Normalize a digest profile topic_rule so identical rules share the exact same Jev cache key."""
+    return re.sub(r"\s+", " ", str(topic_rule or "").strip())
+
+
+def build_digest_noul_question(topic_rule: str) -> dict[str, Any]:
+    """Build a lightweight TypeSafe v1 Noul question for sorting posts into a Digest profile."""
+    clean_topic = normalize_digest_topic_rule(topic_rule)
+    return {
+        "type": "noul",
+        "instructions": (
+            f"Does this post (including `quoted_tweet`) contain substantive news, insights, "
+            f"or noteworthy developments matching this digest topic: {clean_topic}?"
+        ),
+        "criteria": {
+            "true": "Concrete news, announcements, analysis, data, or noteworthy developments clearly relevant to the topic",
+            "false": "Off-topic posts, pure banter, memes, vague reactions, or low-value filler",
+        },
+    }
+
+
+def compute_digest_rule_hash(topic_rule: str) -> str:
+    """Compute a deterministic SHA-256 cache hash for a normalized digest topic_rule Noul."""
+    clean_topic = normalize_digest_topic_rule(topic_rule)
+    if not clean_topic:
+        return ""
+    q = build_digest_noul_question(clean_topic)
+    return f"digest_noul_{compute_question_hash(q, include_media=False)}"
 
 
 def build_noul_question(
@@ -580,6 +603,37 @@ class FilterEngine:
             (user_id,),
         )
         return [filter_row_to_dict(r) for r in rows]
+
+    def list_user_digest_profiles_for_scoring(
+        self,
+        user_id: str,
+        *,
+        enabled_only: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return lightweight digest profile descriptors needed for Jev Noul scoring & score attachment."""
+        where = "WHERE user_id = ? AND enabled = 1" if enabled_only else "WHERE user_id = ?"
+        rows = self.db.fetch_all(
+            f"SELECT id, name, topic_rule, custom_instructions, digest_rule_hash, enabled, exclude_filtered "
+            f"FROM digest_profiles {where} ORDER BY sort_order ASC, created_at ASC",
+            (user_id,),
+        )
+        profiles: list[dict[str, Any]] = []
+        for row in rows:
+            topic_rule = normalize_digest_topic_rule(
+                row.get("topic_rule") or row.get("custom_instructions") or row.get("name")
+            )
+            drh = (str(row.get("digest_rule_hash") or "").strip()) or compute_digest_rule_hash(topic_rule)
+            profiles.append(
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "topic_rule": topic_rule,
+                    "digest_rule_hash": drh,
+                    "enabled": bool(row.get("enabled", 1)),
+                    "exclude_filtered": bool(row.get("exclude_filtered", 1)),
+                }
+            )
+        return profiles
 
     def get_user_filter(self, user_id: str, filter_id: str) -> dict[str, Any] | None:
         row = self.db.fetch_one(
@@ -948,6 +1002,7 @@ class FilterEngine:
         tweets: list[dict[str, Any]],
         *,
         filters_subset: list[dict[str, Any]] | None = None,
+        digest_profiles_subset: list[dict[str, Any]] | None = None,
         include_digest: bool = True,
         skip_local_filtered: bool = True,
         source: str = "refresh",
@@ -993,19 +1048,41 @@ class FilterEngine:
                 )
                 hash_to_include_media[rh] = inc_media
 
+        # Dynamic per-profile Digest Nouls + shared signal Score (ONLY when user has >= 1 enabled digest profile!)
+        include_signal_hash = False
         if include_digest:
-            hash_to_question[DIGEST_TOPIC_HASH] = DIGEST_TOPIC_QUESTION
-            hash_to_include_media[DIGEST_TOPIC_HASH] = False
-            hash_to_question[DIGEST_SIGNAL_HASH] = DIGEST_SIGNAL_QUESTION
-            hash_to_include_media[DIGEST_SIGNAL_HASH] = False
+            active_digest_profiles = (
+                [p for p in digest_profiles_subset if p.get("enabled", True)]
+                if digest_profiles_subset is not None
+                else self.list_user_digest_profiles_for_scoring(user["id"], enabled_only=True)
+            )
+            added_digest_noul = False
+            for prof in active_digest_profiles:
+                topic_rule = normalize_digest_topic_rule(
+                    prof.get("topic_rule") or prof.get("custom_instructions") or prof.get("name")
+                )
+                if not topic_rule:
+                    continue
+                drh = str(prof.get("digest_rule_hash") or "").strip() or compute_digest_rule_hash(topic_rule)
+                if not drh:
+                    continue
+                if drh not in hash_to_question:
+                    hash_to_question[drh] = build_digest_noul_question(topic_rule)
+                    hash_to_include_media[drh] = False
+                added_digest_noul = True
+
+            if added_digest_noul:
+                hash_to_question[DIGEST_SIGNAL_HASH] = DIGEST_SIGNAL_QUESTION
+                hash_to_include_media[DIGEST_SIGNAL_HASH] = False
+                include_signal_hash = True
 
         if not hash_to_question:
             return summary
 
         all_hashes = list(hash_to_question.keys())
         lookup_hashes = list(all_hashes)
-        if include_digest:
-            lookup_hashes.extend([_LEGACY_DIGEST_TOPIC_HASH, _LEGACY_DIGEST_SIGNAL_HASH])
+        if include_signal_hash:
+            lookup_hashes.extend(_LEGACY_DIGEST_SIGNAL_HASHES)
         cached = self.lookup_cached_scores([t["id"] for t in tweets], lookup_hashes, model)
 
         work_items: list[
@@ -1031,10 +1108,8 @@ class FilterEngine:
 
             for idx, rh in enumerate(all_hashes):
                 hit = (tweet["id"], rh) in cached
-                if not hit and rh == DIGEST_TOPIC_HASH:
-                    hit = (tweet["id"], _LEGACY_DIGEST_TOPIC_HASH) in cached
-                elif not hit and rh == DIGEST_SIGNAL_HASH:
-                    hit = (tweet["id"], _LEGACY_DIGEST_SIGNAL_HASH) in cached
+                if not hit and rh == DIGEST_SIGNAL_HASH:
+                    hit = any((tweet["id"], lh) in cached for lh in _LEGACY_DIGEST_SIGNAL_HASHES)
                 if hit:
                     tweet_cache_hits += 1
                 else:
@@ -1383,22 +1458,29 @@ class FilterEngine:
         tweets: list[dict[str, Any]],
         filters: list[dict[str, Any]] | None = None,
         *,
+        digest_profiles: list[dict[str, Any]] | None = None,
         include_matches: bool = False,
     ) -> list[dict[str, Any]]:
-        """Attach cached Jev scores and local filter reasons to tweets for client rendering."""
+        """Attach cached Jev scores (filters, per-profile digest Nouls, signal) and local filter reasons to tweets."""
         if not tweets:
             return []
         user_filters = filters if filters is not None else self.list_user_filters(user["id"])
         active_filters = [f for f in user_filters if f.get("enabled", True)]
+        user_digest_profiles = (
+            digest_profiles
+            if digest_profiles is not None
+            else self.list_user_digest_profiles_for_scoring(user["id"], enabled_only=False)
+        )
         _, model = self.resolve_jev_config(user)
+        digest_hashes = {
+            str(p.get("digest_rule_hash") or "").strip()
+            for p in user_digest_profiles
+            if str(p.get("digest_rule_hash") or "").strip()
+        }
         rule_hashes = list(
             {f["rule_hash"] for f in user_filters}
-            | {
-                DIGEST_TOPIC_HASH,
-                DIGEST_SIGNAL_HASH,
-                _LEGACY_DIGEST_TOPIC_HASH,
-                _LEGACY_DIGEST_SIGNAL_HASH,
-            }
+            | digest_hashes
+            | {DIGEST_SIGNAL_HASH, *_LEGACY_DIGEST_SIGNAL_HASHES}
         )
         cached = self.lookup_cached_scores([t["id"] for t in tweets], rule_hashes, model)
 
@@ -1407,6 +1489,8 @@ class FilterEngine:
             tid = tweet["id"]
             filter_probs: dict[str, float] = {}
             hash_probs: dict[str, float] = {}
+            digest_probs: dict[str, float] = {}
+            digest_hash_probs: dict[str, float] = {}
             resolved_model: str | None = None
 
             for flt in user_filters:
@@ -1417,25 +1501,26 @@ class FilterEngine:
                     hash_probs[flt["rule_hash"]] = p
                     resolved_model = resolved_model or row.get("resolved_model")
 
-            topic = None
-            topic_conf = None
-            topic_probs: dict[str, float] = {}
-            topic_row = cached.get((tid, DIGEST_TOPIC_HASH)) or cached.get((tid, _LEGACY_DIGEST_TOPIC_HASH))
-            if topic_row:
-                topic = topic_row.get("choice_value")
-                topic_conf = float(topic_row["confidence"]) if topic_row.get("confidence") is not None else None
-                resolved_model = resolved_model or topic_row.get("resolved_model")
-                try:
-                    raw_t = json.loads(topic_row["raw_answer_json"])
-                    if isinstance(raw_t.get("probabilities"), dict):
-                        topic_probs = {str(k): round(float(v), 4) for k, v in raw_t["probabilities"].items()}
-                except Exception:
-                    pass
+            for prof in user_digest_profiles:
+                drh = str(prof.get("digest_rule_hash") or "").strip()
+                if not drh:
+                    continue
+                d_row = cached.get((tid, drh))
+                if d_row and d_row.get("probability") is not None:
+                    p = round(float(d_row["probability"]), 4)
+                    digest_probs[prof["id"]] = p
+                    digest_hash_probs[drh] = p
+                    resolved_model = resolved_model or d_row.get("resolved_model")
 
             signal_val = None
             signal_norm = None
             signal_conf = None
-            sig_row = cached.get((tid, DIGEST_SIGNAL_HASH)) or cached.get((tid, _LEGACY_DIGEST_SIGNAL_HASH))
+            sig_row = cached.get((tid, DIGEST_SIGNAL_HASH))
+            if sig_row is None:
+                for lh in _LEGACY_DIGEST_SIGNAL_HASHES:
+                    sig_row = cached.get((tid, lh))
+                    if sig_row is not None:
+                        break
             if sig_row:
                 signal_val = round(float(sig_row["score_value"]), 3) if sig_row.get("score_value") is not None else None
                 signal_norm = round(float(sig_row["probability"]), 4) if sig_row.get("probability") is not None else None
@@ -1446,9 +1531,11 @@ class FilterEngine:
             item["scores"] = {
                 "filters": filter_probs,
                 "rule_hashes": hash_probs,
-                "topic": topic,
-                "topic_confidence": topic_conf,
-                "topic_probabilities": topic_probs,
+                "digests": digest_probs,
+                "digest_hashes": digest_hash_probs,
+                "topic": None,
+                "topic_confidence": None,
+                "topic_probabilities": {},
                 "signal": signal_val,
                 "signal_normalized": signal_norm,
                 "signal_confidence": signal_conf,
@@ -1569,6 +1656,134 @@ class FilterEngine:
                     user["id"],
                     "backfill_error",
                     {"job_id": job_id, "filter_id": filter_rule["id"], "error": job_info["error"]},
+                )
+            finally:
+                self._tasks.pop(job_id, None)
+                self._prune_finished_jobs()
+
+        task = asyncio.create_task(_runner())
+        self._tasks[job_id] = task
+        return dict(job_info)
+
+    def start_digest_profile_backfill(
+        self,
+        user: dict[str, Any],
+        profile: dict[str, Any],
+        tweets: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Launch strictly bounded background backfill (<= 60 non-filtered feed tweets) for ONE digest profile.
+
+        Asks Jev ONLY the missing single digest Noul (+ shared signal Score if uncached) and
+        reuses shared household `jev_scores` entries at $0 cost.
+        """
+        job_id = str(uuid.uuid4())
+        api_key, model = self.resolve_jev_config(user)
+        enabled = bool(profile.get("enabled", True))
+
+        # Strictly exclude locally filtered & Jev-filtered posts before bounding to MAX_DIGEST_BACKFILL_TWEETS (60)
+        bounded_tweets: list[dict[str, Any]] = []
+        if tweets and enabled:
+            user_filters = self.list_user_filters(user["id"])
+            active_filters = [f for f in user_filters if f.get("enabled", True)]
+            enriched = self.attach_scores_to_tweets(
+                user,
+                tweets,
+                user_filters,
+                digest_profiles=[],
+                include_matches=True,
+            )
+            for raw_t, enr_t in zip(tweets, enriched):
+                if enr_t.get("local_reasons"):
+                    continue
+                if enr_t.get("matches"):
+                    continue
+                bounded_tweets.append(raw_t)
+                if len(bounded_tweets) >= MAX_DIGEST_BACKFILL_TWEETS:
+                    break
+
+        job_info: dict[str, Any] = {
+            "job_id": job_id,
+            "user_id": user["id"],
+            "filter_id": f"digest:{profile['id']}",
+            "profile_id": profile["id"],
+            "filter_name": profile["name"],
+            "profile_name": profile["name"],
+            "kind": "digest_backfill",
+            "status": (
+                "running"
+                if (api_key and enabled and bounded_tweets)
+                else ("skipped_no_key" if not api_key else "completed")
+            ),
+            "total": len(bounded_tweets),
+            "completed": 0,
+            "scored": 0,
+            "cache_hits": 0,
+            "failed": 0,
+            "model": model,
+            "started_at": utc_now_iso(),
+            "finished_at": None,
+        }
+        self._prune_finished_jobs()
+        self._active_jobs[job_id] = job_info
+
+        if not api_key or not enabled or not bounded_tweets:
+            job_info["finished_at"] = utc_now_iso()
+            self._prune_finished_jobs()
+            return dict(job_info)
+
+        async def _runner() -> None:
+            await self.events.publish(
+                user["id"],
+                "digest_backfill_start",
+                {
+                    "job_id": job_id,
+                    "profile_id": profile["id"],
+                    "profile_name": profile["name"],
+                    "total": len(bounded_tweets),
+                },
+            )
+            try:
+                summary = await self.score_tweets_for_user(
+                    user,
+                    bounded_tweets,
+                    filters_subset=[],
+                    digest_profiles_subset=[profile],
+                    include_digest=True,
+                    skip_local_filtered=True,
+                    source="digest_backfill",
+                    job_id=job_id,
+                    event_prefix="digest_backfill",
+                    emit_scores_batch=False,
+                )
+                job_info["status"] = "completed"
+                job_info["completed"] = summary.scored_via_api + summary.failed
+                job_info["scored"] = summary.scored_via_api
+                job_info["cache_hits"] = summary.cache_hits
+                job_info["failed"] = summary.failed
+                job_info["model"] = summary.resolved_model or model
+                job_info["finished_at"] = utc_now_iso()
+                await self.events.publish(
+                    user["id"],
+                    "digest_backfill_complete",
+                    {
+                        "job_id": job_id,
+                        "profile_id": profile["id"],
+                        "profile_name": profile["name"],
+                        "scored": summary.scored_via_api,
+                        "cache_hits": summary.cache_hits,
+                        "failed": summary.failed,
+                        "model": job_info["model"],
+                    },
+                )
+            except Exception as exc:
+                logger.exception("Digest backfill job %s failed: %s", job_id, exc)
+                job_info["status"] = "failed"
+                job_info["error"] = "Digest background sorting failed. Check server logs for details."
+                job_info["finished_at"] = utc_now_iso()
+                await self.events.publish(
+                    user["id"],
+                    "digest_backfill_error",
+                    {"job_id": job_id, "profile_id": profile["id"], "error": job_info["error"]},
                 )
             finally:
                 self._tasks.pop(job_id, None)

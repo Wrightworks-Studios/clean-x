@@ -4,10 +4,13 @@ import type {
   BackfillJob,
   CuratedTweet,
   DigestLLMSettingsInfo,
+  DigestPreset,
   DigestProfile,
+  DigestProfilePostsResponse,
   DigestProfileReasoningEffort,
   DigestReasoningEffort,
   DigestResponse,
+  DigestScheduleMode,
   FeedMeta,
   FeedType,
   FilterPreset,
@@ -307,22 +310,51 @@ export const api = {
     }>("/api/filters/rescore", { method: "POST" }),
 
   // Digest
-  getDigest: (params?: { hours?: number; min_signal?: number }) => {
+  getDigest: (params?: { hours?: number; min_signal?: number; profile_id?: string }) => {
     const qs = new URLSearchParams();
     if (params?.hours) qs.set("hours", String(params.hours));
     if (params?.min_signal !== undefined) qs.set("min_signal", String(params.min_signal));
+    if (params?.profile_id) qs.set("profile_id", params.profile_id);
     const q = qs.toString();
     return apiFetch<DigestResponse>(`/api/digest${q ? `?${q}` : ""}`);
   },
-  scoreDigest: () => apiFetch<{ scored_via_api: number; cache_hits: number }>("/api/digest/score", { method: "POST" }),
+  scoreDigest: (profileId?: string) =>
+    apiFetch<{ scored_via_api: number; cache_hits: number; total_tweets?: number }>(
+      `/api/digest/score${profileId ? `?profile_id=${encodeURIComponent(profileId)}` : ""}`,
+      { method: "POST" }
+    ),
+  listDigestPresets: () =>
+    apiFetch<{ presets: DigestPreset[] }>("/api/digest/presets"),
+  addDigestPreset: (
+    presetKey: string,
+    payload?: {
+      schedule_mode?: DigestScheduleMode;
+      schedule_time?: string;
+      schedule_second_time?: string;
+      schedule_timezone?: string;
+    }
+  ) =>
+    apiFetch<{
+      profile: DigestProfile;
+      profiles: DigestProfile[];
+      backfill_job: BackfillJob | null;
+      already_existed: boolean;
+    }>(`/api/digest/presets/${encodeURIComponent(presetKey)}`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
   listDigestProfiles: () =>
     apiFetch<{
       profiles: DigestProfile[];
+      presets?: DigestPreset[];
       default_instructions: string;
       llm: DigestLLMSettingsInfo;
+      allow_background_refresh?: boolean;
+      allow_scheduled_digests?: boolean;
     }>("/api/digest/profiles"),
   createDigestProfile: (payload: {
     name: string;
+    topic_rule?: string;
     custom_instructions?: string;
     style?: DigestProfile["style"];
     window_hours?: number;
@@ -330,8 +362,18 @@ export const api = {
     exclude_filtered?: boolean;
     max_posts?: number;
     reasoning_effort?: DigestProfileReasoningEffort;
+    enabled?: boolean;
+    schedule_mode?: DigestScheduleMode;
+    schedule_time?: string;
+    schedule_second_time?: string;
+    schedule_timezone?: string;
+    preset_key?: string | null;
   }) =>
-    apiFetch<{ profile: DigestProfile; profiles: DigestProfile[] }>("/api/digest/profiles", {
+    apiFetch<{
+      profile: DigestProfile;
+      profiles: DigestProfile[];
+      backfill_job?: BackfillJob | null;
+    }>("/api/digest/profiles", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -339,6 +381,7 @@ export const api = {
     profileId: string,
     payload: Partial<{
       name: string;
+      topic_rule: string;
       custom_instructions: string;
       style: DigestProfile["style"];
       window_hours: number;
@@ -346,10 +389,19 @@ export const api = {
       exclude_filtered: boolean;
       max_posts: number;
       reasoning_effort: DigestProfileReasoningEffort;
+      enabled: boolean;
+      schedule_mode: DigestScheduleMode;
+      schedule_time: string;
+      schedule_second_time: string;
+      schedule_timezone: string;
       sort_order: number;
     }>
   ) =>
-    apiFetch<{ profile: DigestProfile; profiles: DigestProfile[] }>(
+    apiFetch<{
+      profile: DigestProfile;
+      profiles: DigestProfile[];
+      backfill_job?: BackfillJob | null;
+    }>(
       `/api/digest/profiles/${encodeURIComponent(profileId)}`,
       {
         method: "PATCH",
@@ -361,10 +413,15 @@ export const api = {
       `/api/digest/profiles/${encodeURIComponent(profileId)}`,
       { method: "DELETE" }
     ),
+  getDigestProfilePosts: (profileId: string, limit = 60) =>
+    apiFetch<DigestProfilePostsResponse>(
+      `/api/digest/profiles/${encodeURIComponent(profileId)}/posts?limit=${limit}`
+    ),
   getDigestSettings: () =>
     apiFetch<{
       settings: UserDigestSettings;
       profiles: DigestProfile[];
+      presets?: DigestPreset[];
       default_instructions: string;
       llm: DigestLLMSettingsInfo;
     }>("/api/digest/settings"),
@@ -381,7 +438,7 @@ export const api = {
   getLatestAiDigest: (profileId?: string) =>
     apiFetch<{
       digest: GeneratedAiDigest | null;
-      profile: DigestProfile;
+      profile: DigestProfile | null;
       profiles: DigestProfile[];
       settings: UserDigestSettings;
       llm: DigestLLMSettingsInfo;

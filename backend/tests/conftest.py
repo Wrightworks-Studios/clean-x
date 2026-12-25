@@ -50,6 +50,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "typesafe_model": "jev-latest",
         "jev_max_concurrency": 4,
         "allow_background_refresh": False,
+        "allow_scheduled_digests": False,
     }
     defaults.update(overrides)
     return Settings(**defaults)

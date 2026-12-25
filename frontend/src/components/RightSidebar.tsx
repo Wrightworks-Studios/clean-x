@@ -95,11 +95,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const excludedSet = new Set(excludedLangs.map((l) => l.toLowerCase()));
   const anyVisionEnabled = filters.some((f) => f.enabled && f.include_media);
   const pulseItems = digestPreview
-    ? [
-        ...(digestPreview.topics.ai || []).slice(0, 2),
-        ...(digestPreview.topics.tech || []).slice(0, 1),
-        ...(digestPreview.topics.markets || []).slice(0, 1),
-      ].slice(0, 3)
+    ? (
+        digestPreview.items && digestPreview.items.length > 0
+          ? digestPreview.items
+          : Object.values(digestPreview.topics || {}).flat()
+      ).slice(0, 3)
     : [];
 
   return (
@@ -410,7 +410,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
         {pulseItems.length === 0 ? (
           <p className="text-xs xc-muted leading-relaxed">
-            Refresh your timeline with TypeSafe Jev configured to surface top AI, Tech & Markets signal here.
+            Pick an optional digest preset on the Digests tab and refresh your timeline to surface curated high-signal stories here.
           </p>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -422,10 +422,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                 className="text-left p-2.5 rounded-xl xc-bg border xc-border xc-hover transition cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="font-bold uppercase tracking-wider text-[#1d9bf0]">
-                    {item.digest_topic || item.scores?.topic}
+                  <span className="font-bold uppercase tracking-wider text-[#1d9bf0] truncate">
+                    {item.digest_topic || "Digest"}
                   </span>
-                  <span className="xc-muted">
+                  <span className="xc-muted shrink-0">
                     @{item.author.screenName} · {(item.digest_signal ?? item.scores?.signal ?? 0).toFixed(1)}/3
                   </span>
                 </div>
