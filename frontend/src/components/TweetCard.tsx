@@ -1,15 +1,17 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   BadgeCheck,
   BarChart2,
   Bookmark,
   ExternalLink,
   Heart,
+  Languages,
+  Loader2,
   MessageCircle,
   Repeat2,
   Sparkles,
 } from "lucide-react";
-import type { EvaluatedTweet, FilterMatchReason } from "../types";
+import type { EvaluatedTweet, FilterMatchReason, TweetTranslation } from "../types";
 import {
   formatCompactNumber,
   formatPercent,
@@ -17,7 +19,100 @@ import {
   tokenizeTweetText,
   tweetUrl,
 } from "../utils/format";
+import { isTranslatableTweet, NON_TEXT_LANGS, normalizeTargetLang } from "../utils/translation";
 import { MediaGrid } from "./MediaGrid";
+
+export interface TweetTranslationBarProps {
+  tweetId: string;
+  hasTranslation: boolean;
+  showOriginal: boolean;
+  sourceLangCode: string;
+  canTranslateOnDemand: boolean;
+  translateLangCode: string;
+  translating: boolean;
+  translationError: string | null;
+  onToggleOriginal: () => void;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
+}
+
+export const TweetTranslationBar: React.FC<TweetTranslationBarProps> = ({
+  tweetId,
+  hasTranslation,
+  showOriginal,
+  sourceLangCode,
+  canTranslateOnDemand,
+  translateLangCode,
+  translating,
+  translationError,
+  onToggleOriginal,
+  onTranslateTweet,
+}) => {
+  if (hasTranslation) {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs xc-muted">
+        <Languages className="w-3.5 h-3.5 text-[#1d9bf0] shrink-0" />
+        <span>
+          {showOriginal
+            ? sourceLangCode
+              ? `Original (${sourceLangCode})`
+              : "Original"
+            : sourceLangCode
+              ? `Translated from ${sourceLangCode}`
+              : "Translated"}
+        </span>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleOriginal();
+          }}
+          className="text-[#1d9bf0] hover:underline font-medium cursor-pointer"
+        >
+          {showOriginal ? "Show translation" : "Show original"}
+        </button>
+      </div>
+    );
+  }
+
+  if (canTranslateOnDemand && onTranslateTweet) {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={translating}
+          onClick={(e) => {
+            e.stopPropagation();
+            void onTranslateTweet(tweetId);
+          }}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1d9bf0] hover:underline disabled:opacity-60 cursor-pointer"
+        >
+          {translating ? (
+            <>
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Translating…</span>
+            </>
+          ) : (
+            <>
+              <Languages className="w-3.5 h-3.5" />
+              <span>Translate ({translateLangCode})</span>
+            </>
+          )}
+        </button>
+        {translationError && (
+          <span
+            onClick={(e) => e.stopPropagation()}
+            className="text-[11px] text-amber-400"
+          >
+            {translationError}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+};
 
 interface TweetCardProps {
   item: EvaluatedTweet;
@@ -27,6 +122,12 @@ interface TweetCardProps {
   onOpenImage: (images: string[], idx: number) => void;
   showSignalBadge?: boolean;
   isFocalPost?: boolean;
+  translation?: TweetTranslation | null;
+  targetLang?: string;
+  translating?: boolean;
+  translationError?: string | null;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
+  initialShowOriginal?: boolean;
 }
 
 export const TweetCard: React.FC<TweetCardProps> = ({
@@ -37,12 +138,40 @@ export const TweetCard: React.FC<TweetCardProps> = ({
   onOpenImage,
   showSignalBadge = false,
   isFocalPost = false,
+  translation = null,
+  targetLang = "en",
+  translating = false,
+  translationError = null,
+  onTranslateTweet,
+  initialShowOriginal = false,
 }) => {
   const { tweet, filtered, reasons } = item;
   const [imgFailed, setImgFailed] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(initialShowOriginal);
+
+  const resolvedTargetLang = normalizeTargetLang(targetLang);
+  const tweetLang = (tweet.lang || "").trim().toLowerCase();
+  const baseTweetLang = tweetLang.split("-")[0];
+  const hasTranslation = Boolean(
+    translation &&
+      translation.translated_text &&
+      translation.target_lang.toLowerCase() === resolvedTargetLang &&
+      baseTweetLang !== resolvedTargetLang
+  );
+
+  useEffect(() => {
+    setShowOriginal(initialShowOriginal);
+  }, [tweet.id, translation?.target_lang, initialShowOriginal]);
 
   const href = tweetUrl(tweet.author.screenName, tweet.id);
-  const segments = tokenizeTweetText(tweet.text || "");
+  const displayedText =
+    hasTranslation && !showOriginal && translation ? translation.translated_text : tweet.text || "";
+  const segments = tokenizeTweetText(displayedText);
+  const sourceLangCode = ((translation?.source_lang || tweetLang || "").split("-")[0] || "").toUpperCase();
+  const canTranslateOnDemand =
+    !hasTranslation &&
+    Boolean(onTranslateTweet) &&
+    isTranslatableTweet(tweet, resolvedTargetLang);
 
   const renderReasonPill = (reason: FilterMatchReason, idx: number) => {
     const isJev = reason.source === "jev";
@@ -150,7 +279,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
                   {tweet.scores.signal.toFixed(1)}/3
                 </span>
               )}
-              {tweet.lang && tweet.lang !== "en" && tweet.lang !== "und" && (
+              {tweetLang && baseTweetLang !== resolvedTargetLang && !NON_TEXT_LANGS.has(tweetLang) && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase xc-elevated xc-muted border xc-border">
                   {tweet.lang}
                 </span>
@@ -234,6 +363,20 @@ export const TweetCard: React.FC<TweetCardProps> = ({
               return <React.Fragment key={i}>{seg.value}</React.Fragment>;
             })}
           </div>
+
+          {/* Inline Translation Attribution / On-Demand Translate Control */}
+          <TweetTranslationBar
+            tweetId={tweet.id}
+            hasTranslation={hasTranslation}
+            showOriginal={showOriginal}
+            sourceLangCode={sourceLangCode}
+            canTranslateOnDemand={canTranslateOnDemand}
+            translateLangCode={(baseTweetLang || tweetLang).toUpperCase()}
+            translating={translating}
+            translationError={translationError}
+            onToggleOriginal={() => setShowOriginal((prev) => !prev)}
+            onTranslateTweet={onTranslateTweet}
+          />
 
           {/* Media Grid */}
           <MediaGrid media={tweet.media} tweetHref={href} onOpenImage={onOpenImage} />

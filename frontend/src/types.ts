@@ -2,6 +2,45 @@ export type ThemeMode = "lights-out" | "dim" | "light";
 export type PeekMode = "clean" | "peek" | "only";
 export type FeedType = "for-you" | "following" | "bookmarks";
 export type NavSection = "home" | "digest" | "bookmarks" | "search" | "filters" | "settings";
+export type TranslateTargetLang =
+  | "en"
+  | "es"
+  | "fr"
+  | "de"
+  | "ja"
+  | "ko"
+  | "zh"
+  | "pt"
+  | "it"
+  | "ru"
+  | "ar"
+  | "hi";
+
+export interface TweetTranslation {
+  translated_text: string;
+  source_lang: string;
+  target_lang: string;
+  provider: string;
+  model: string;
+}
+
+export type TranslationMap = Record<string, TweetTranslation>;
+
+export interface TranslationSettingsInfo {
+  auto_translate: boolean;
+  target_lang: TranslateTargetLang;
+  llm_configured: boolean;
+  effective_provider: string | null;
+  effective_model: string | null;
+  supported_target_langs: TranslateTargetLang[];
+}
+
+export interface TranslateBatchResponse {
+  translations: TranslationMap;
+  cache_hits: number;
+  translated_count: number;
+  skipped_count: number;
+}
 
 export interface UserPublic {
   id: string;
@@ -38,6 +77,8 @@ export interface UserPublic {
   bg_refresh_backoff_until?: string | null;
   filter_comments: boolean;
   infinite_scroll: boolean;
+  auto_translate?: boolean;
+  translate_target_lang?: TranslateTargetLang | string;
   theme: ThemeMode;
   default_peek_mode: PeekMode;
   created_at: string;
@@ -238,6 +279,8 @@ export interface DigestResponse {
   };
   themes: DigestTheme[];
   topics: Record<string, CuratedTweet[]>;
+  translations?: TranslationMap;
+  translate_target_lang?: string;
 }
 
 export type DigestLLMProvider = "" | "openai" | "deepseek" | "anthropic" | "gemini";

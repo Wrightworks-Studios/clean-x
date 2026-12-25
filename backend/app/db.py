@@ -309,6 +309,26 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_profile_cache_expires ON profile_cache(expires_at);
         """,
     ),
+    (
+        7,
+        """
+        ALTER TABLE users ADD COLUMN auto_translate INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN translate_target_lang TEXT NOT NULL DEFAULT 'en';
+
+        CREATE TABLE IF NOT EXISTS tweet_translations (
+            tweet_id TEXT NOT NULL,
+            target_lang TEXT NOT NULL,
+            source_lang TEXT NOT NULL DEFAULT '',
+            translated_text TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tweet_id, target_lang)
+        );
+        CREATE INDEX IF NOT EXISTS idx_tweet_translations_target
+            ON tweet_translations(target_lang, tweet_id);
+        """,
+    ),
 ]
 
 

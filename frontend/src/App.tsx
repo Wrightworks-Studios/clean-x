@@ -14,8 +14,11 @@ import type {
   ScoresBatchEvent,
   ThemeMode,
   ThreadScoreEvent,
+  TranslationMap,
   UserPublic,
 } from "./types";
+import { useAutoTranslate } from "./hooks/useAutoTranslate";
+import { normalizeTargetLang } from "./utils/translation";
 import { evaluateTimeline, nextPeekMode, type LocalFilterPrefs } from "./utils/filterEngine";
 import {
   applyScoresBatchToTweets,
@@ -61,6 +64,11 @@ export const App: React.FC = () => {
   const [presets, setPresets] = useState<FilterPreset[]>([]);
   const [meta, setMeta] = useState<FeedMeta>(EMPTY_META);
   const [jevConfigured, setJevConfigured] = useState(true);
+  const [translationConfigured, setTranslationConfigured] = useState(false);
+  const [translations, setTranslations] = useState<TranslationMap>({});
+  const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
+  const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
+  const [settingsTab, setSettingsTab] = useState<"x" | "jev" | "account" | "admin">("x");
   const [digestPreview, setDigestPreview] = useState<DigestResponse | null>(null);
 
   const [loadingFeed, setLoadingFeed] = useState(false);
@@ -82,6 +90,10 @@ export const App: React.FC = () => {
 
   const pwa = usePwaInstall();
   const currentFeedRef = useRef<FeedType>("for-you");
+  const targetLang = normalizeTargetLang(user?.translate_target_lang);
+  const targetLangRef = useRef(targetLang);
+  targetLangRef.current = targetLang;
+  const prevTargetLangRef = useRef(targetLang);
   const threadEventSeqRef = useRef(0);
   const feedCacheRef = useRef<Partial<Record<FeedType, FeedSnapshot>>>({});
   const savedOverlayScrollYRef = useRef<number | null>(null);
@@ -129,6 +141,17 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const mergeTranslations = useCallback(
+    (incoming: TranslationMap | undefined | null, incomingTargetLang?: string) => {
+      if (!incoming || Object.keys(incoming).length === 0) return;
+      if (incomingTargetLang && normalizeTargetLang(incomingTargetLang) !== targetLangRef.current) {
+        return;
+      }
+      setTranslations((prev) => ({ ...prev, ...incoming }));
+    },
+    []
+  );
+
   const loadFeed = useCallback(async (ft: FeedType, opts?: { silent?: boolean }) => {
     const silent = Boolean(opts?.silent);
     if (!silent) {
@@ -145,6 +168,12 @@ export const App: React.FC = () => {
         scrollY: prevScroll,
         loadedAt: Date.now(),
       };
+      if (res.translations) {
+        mergeTranslations(res.translations, res.translate_target_lang);
+      }
+      if (typeof res.translation_configured === "boolean") {
+        setTranslationConfigured(res.translation_configured);
+      }
       if (currentFeedRef.current === ft) {
         setTweets(res.tweets);
         setFilters(res.filters);
@@ -160,7 +189,7 @@ export const App: React.FC = () => {
         setLoadingFeed(false);
       }
     }
-  }, []);
+  }, [mergeTranslations]);
 
   const loadFiltersAndPresets = useCallback(async () => {
     try {
@@ -186,10 +215,34 @@ export const App: React.FC = () => {
     feedCacheRef.current = {};
     threadClientCache.clear();
     profileClientCache.clear();
+    setTranslations({});
+    setTranslatingIds({});
+    setTranslationErrors({});
+    setTranslationConfigured(false);
     if (!user) return;
     loadFiltersAndPresets();
     loadDigestPreview();
+    api
+      .getSettings()
+      .then((s) => {
+        setTranslationConfigured(Boolean(s.translation?.llm_configured ?? s.digest_llm?.configured));
+      })
+      .catch(() => {
+        // ignore transient error; feed responses also update translationConfigured
+      });
   }, [user?.id, loadFiltersAndPresets, loadDigestPreview]);
+
+  // Reset cached translation map whenever target language changes and reload SQLite cached entries
+  useEffect(() => {
+    if (prevTargetLangRef.current !== targetLang) {
+      prevTargetLangRef.current = targetLang;
+      setTranslations({});
+      setTranslationErrors({});
+      if (user && (section === "home" || section === "bookmarks")) {
+        void loadFeed(activeFeedType, { silent: true });
+      }
+    }
+  }, [targetLang, user, section, activeFeedType, loadFeed]);
 
   // Instant restoration from in-memory feed cache on tab/section switches; zero reload flash
   useEffect(() => {
@@ -463,6 +516,12 @@ export const App: React.FC = () => {
       setFilters(res.filters);
       setMeta(res.meta);
       setJevConfigured(res.scoring.jev_configured);
+      if (res.translations) {
+        mergeTranslations(res.translations, res.translate_target_lang);
+      }
+      if (typeof res.translation_configured === "boolean") {
+        setTranslationConfigured(res.translation_configured);
+      }
       loadDigestPreview();
     } catch (err) {
       setFeedError(err instanceof ApiError ? err.message : "Failed to refresh feed");
@@ -498,6 +557,9 @@ export const App: React.FC = () => {
       setTweets(res.tweets);
       setFilters(res.filters);
       setMeta(res.meta);
+      if (res.translations) {
+        mergeTranslations(res.translations, res.translate_target_lang);
+      }
       return { nextCursor: res.meta.next_cursor, addedVisibleCount };
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Failed to load more posts";
@@ -551,6 +613,57 @@ export const App: React.FC = () => {
       setUser(user);
     }
   };
+
+  const handleToggleAutoTranslate = async (enabled: boolean) => {
+    if (!user) return;
+    setUser({ ...user, auto_translate: enabled });
+    try {
+      const res = await api.updateSettings({ auto_translate: enabled });
+      setUser(res.user);
+      setTranslationConfigured(Boolean(res.translation?.llm_configured ?? res.digest_llm?.configured));
+    } catch {
+      setUser(user);
+    }
+  };
+
+  const handleTranslateTweet = useCallback(
+    async (tweetId: string) => {
+      const activeTarget = targetLangRef.current;
+      setTranslatingIds((prev) => ({ ...prev, [tweetId]: true }));
+      setTranslationErrors((prev) => {
+        if (!prev[tweetId]) return prev;
+        const next = { ...prev };
+        delete next[tweetId];
+        return next;
+      });
+      try {
+        const res = await api.translateBatch({
+          tweet_ids: [tweetId],
+          target_lang: activeTarget,
+          force_single: true,
+        });
+        if (res.translations && Object.keys(res.translations).length > 0) {
+          mergeTranslations(res.translations, activeTarget);
+        } else {
+          setTranslationErrors((prev) => ({
+            ...prev,
+            [tweetId]: "Nothing to translate.",
+          }));
+        }
+      } catch (err) {
+        const message = err instanceof ApiError ? err.message : "Translation failed";
+        setTranslationErrors((prev) => ({ ...prev, [tweetId]: message }));
+      } finally {
+        setTranslatingIds((prev) => {
+          if (!prev[tweetId]) return prev;
+          const next = { ...prev };
+          delete next[tweetId];
+          return next;
+        });
+      }
+    },
+    [mergeTranslations]
+  );
 
   const handleDeleteFilter = async (filterId: string) => {
     setFilters((prev) => prev.filter((f) => f.id !== filterId));
@@ -618,6 +731,23 @@ export const App: React.FC = () => {
     [tweets, filters, localPrefs, peekMode]
   );
 
+  // Automatic cost-controlled batching for visible, non-filtered timeline tweets
+  useAutoTranslate({
+    items: evaluation.visible,
+    enabled: Boolean(
+      user &&
+        user.auto_translate &&
+        translationConfigured &&
+        (section === "home" || section === "bookmarks") &&
+        !activeThreadId &&
+        !activeAuthorHandle &&
+        !loadingFeed
+    ),
+    targetLang,
+    translations,
+    onTranslationsReceived: mergeTranslations,
+  });
+
   if (!authStatus) {
     return (
       <div className="min-h-screen xc-bg flex items-center justify-center xc-muted text-sm">
@@ -647,10 +777,25 @@ export const App: React.FC = () => {
     setActiveThreadId(null);
     setActiveAuthorHandle(null);
     setMobileFilterSheetOpen(false);
+    if (nextSection === "settings" && section !== "settings") {
+      setSettingsTab("x");
+    }
     setSection(nextSection);
     if (!hadOverlay && nextSection !== section && nextSection !== "home" && nextSection !== "bookmarks") {
       window.scrollTo(0, 0);
     }
+  };
+
+  const openAiSettings = () => {
+    if (section === "home" || section === "bookmarks") {
+      saveCurrentFeedScroll(activeFeedType);
+    }
+    setActiveThreadId(null);
+    setActiveAuthorHandle(null);
+    setMobileFilterSheetOpen(false);
+    setSettingsTab("jev");
+    setSection("settings");
+    window.scrollTo(0, 0);
   };
 
   const handleSelectFeedType = (nextFt: FeedType) => {
@@ -720,6 +865,11 @@ export const App: React.FC = () => {
               onOpenSearch={openSearchWith}
               onOpenImage={(images, index) => setLightbox({ images, index })}
               onGoToSettings={() => handleSelectSection("settings")}
+              translations={translations}
+              targetLang={targetLang}
+              translatingIds={translatingIds}
+              translationErrors={translationErrors}
+              onTranslateTweet={handleTranslateTweet}
             />
           )}
 
@@ -729,7 +879,13 @@ export const App: React.FC = () => {
               onOpenAuthor={openAuthorOverlay}
               onOpenSearch={openSearchWith}
               onOpenImage={(images, index) => setLightbox({ images, index })}
-              onGoToSettings={() => handleSelectSection("settings")}
+              onGoToSettings={openAiSettings}
+              translations={translations}
+              targetLang={targetLang}
+              translatingIds={translatingIds}
+              translationErrors={translationErrors}
+              onMergeTranslations={mergeTranslations}
+              onTranslateTweet={handleTranslateTweet}
             />
           )}
 
@@ -744,6 +900,14 @@ export const App: React.FC = () => {
               onOpenAuthor={openAuthorOverlay}
               onOpenSearch={openSearchWith}
               onOpenImage={(images, index) => setLightbox({ images, index })}
+              autoTranslate={Boolean(user.auto_translate)}
+              translationConfigured={translationConfigured}
+              targetLang={targetLang}
+              translations={translations}
+              translatingIds={translatingIds}
+              translationErrors={translationErrors}
+              onMergeTranslations={mergeTranslations}
+              onTranslateTweet={handleTranslateTweet}
             />
           )}
 
@@ -766,10 +930,12 @@ export const App: React.FC = () => {
               allowLocalBrowserCookies={authStatus.allow_local_browser_cookies}
               onUserUpdated={setUser}
               onJevConfiguredChange={setJevConfigured}
+              onTranslationConfiguredChange={setTranslationConfigured}
               canPromptInstall={pwa.canPromptInstall}
               isStandalone={pwa.isStandalone}
               isIos={pwa.isIos}
               onInstallApp={pwa.promptInstall}
+              initialTab={settingsTab}
             />
           )}
         </main>
@@ -782,6 +948,9 @@ export const App: React.FC = () => {
           excludedLangs={user.excluded_langs}
           infiniteScroll={user.infinite_scroll}
           filterComments={user.filter_comments}
+          autoTranslate={Boolean(user.auto_translate)}
+          translateTargetLang={targetLang}
+          translationLlmConfigured={translationConfigured}
           digestPreview={digestPreview}
           onQuickAddFilter={handleQuickAddFilter}
           onToggleFilter={handleToggleFilter}
@@ -790,6 +959,8 @@ export const App: React.FC = () => {
           onToggleLang={handleToggleLang}
           onToggleInfiniteScroll={handleToggleInfiniteScroll}
           onToggleFilterComments={handleToggleFilterComments}
+          onToggleAutoTranslate={handleToggleAutoTranslate}
+          onOpenTranslationSettings={openAiSettings}
           onOpenPresets={() => setPresetOpen(true)}
           onSearchSubmit={openSearchWith}
           onOpenDigest={() => handleSelectSection("digest")}
@@ -832,6 +1003,9 @@ export const App: React.FC = () => {
               excludedLangs={user.excluded_langs}
               infiniteScroll={user.infinite_scroll}
               filterComments={user.filter_comments}
+              autoTranslate={Boolean(user.auto_translate)}
+              translateTargetLang={targetLang}
+              translationLlmConfigured={translationConfigured}
               digestPreview={digestPreview}
               onQuickAddFilter={handleQuickAddFilter}
               onToggleFilter={handleToggleFilter}
@@ -840,6 +1014,11 @@ export const App: React.FC = () => {
               onToggleLang={handleToggleLang}
               onToggleInfiniteScroll={handleToggleInfiniteScroll}
               onToggleFilterComments={handleToggleFilterComments}
+              onToggleAutoTranslate={handleToggleAutoTranslate}
+              onOpenTranslationSettings={() => {
+                setMobileFilterSheetOpen(false);
+                openAiSettings();
+              }}
               onOpenPresets={() => {
                 setMobileFilterSheetOpen(false);
                 setPresetOpen(true);
@@ -884,6 +1063,14 @@ export const App: React.FC = () => {
         onOpenAuthor={openAuthorOverlay}
         onOpenSearch={openSearchWith}
         onOpenImage={(images, index) => setLightbox({ images, index })}
+        autoTranslate={Boolean(user.auto_translate)}
+        translationConfigured={translationConfigured}
+        targetLang={targetLang}
+        translations={translations}
+        translatingIds={translatingIds}
+        translationErrors={translationErrors}
+        onMergeTranslations={mergeTranslations}
+        onTranslateTweet={handleTranslateTweet}
       />
 
       <ProfileModal
@@ -895,6 +1082,14 @@ export const App: React.FC = () => {
         onOpenThread={openThreadOverlay}
         onOpenSearch={openSearchWith}
         onOpenImage={(images, index) => setLightbox({ images, index })}
+        autoTranslate={Boolean(user.auto_translate)}
+        translationConfigured={translationConfigured}
+        targetLang={targetLang}
+        translations={translations}
+        translatingIds={translatingIds}
+        translationErrors={translationErrors}
+        onMergeTranslations={mergeTranslations}
+        onTranslateTweet={handleTranslateTweet}
       />
 
       {/* Image Lightbox */}

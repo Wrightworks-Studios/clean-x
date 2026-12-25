@@ -12,6 +12,7 @@ import type {
   FeedMeta,
   FeedType,
   PeekMode,
+  TranslationMap,
   UserPublic,
 } from "../types";
 import { formatRelativeTime } from "../utils/format";
@@ -46,6 +47,11 @@ interface FeedPageProps {
   onOpenSearch: (q: string) => void;
   onOpenImage: (images: string[], idx: number) => void;
   onGoToSettings: () => void;
+  translations?: TranslationMap;
+  targetLang?: string;
+  translatingIds?: Record<string, boolean>;
+  translationErrors?: Record<string, string>;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
 }
 
 export const FeedPage: React.FC<FeedPageProps> = ({
@@ -75,6 +81,11 @@ export const FeedPage: React.FC<FeedPageProps> = ({
   onOpenSearch,
   onOpenImage,
   onGoToSettings,
+  translations = {},
+  targetLang = "en",
+  translatingIds = {},
+  translationErrors = {},
+  onTranslateTweet,
 }) => {
   const feedScroll = useInfiniteScroll({
     enabled: infiniteScroll && !loading && !refreshing && evaluatedTweets.length > 0,
@@ -249,6 +260,11 @@ export const FeedPage: React.FC<FeedPageProps> = ({
                 onOpenAuthor={onOpenAuthor}
                 onOpenSearch={onOpenSearch}
                 onOpenImage={onOpenImage}
+                translation={translations[item.tweet.id] || null}
+                targetLang={targetLang}
+                translating={Boolean(translatingIds[item.tweet.id])}
+                translationError={translationErrors[item.tweet.id] || null}
+                onTranslateTweet={onTranslateTweet}
               />
             ))}
           </div>

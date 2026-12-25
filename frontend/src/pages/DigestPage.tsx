@@ -29,6 +29,7 @@ import type {
   DigestResponse,
   DigestStyle,
   GeneratedAiDigest,
+  TranslationMap,
 } from "../types";
 import {
   formatReasoningEffortLabel,
@@ -48,6 +49,12 @@ interface DigestPageProps {
   initialHistory?: GeneratedAiDigest[];
   initialLlmInfo?: DigestLLMSettingsInfo | null;
   initialDrawerMode?: "closed" | "edit" | "create";
+  translations?: TranslationMap;
+  targetLang?: string;
+  translatingIds?: Record<string, boolean>;
+  translationErrors?: Record<string, string>;
+  onMergeTranslations?: (incoming: TranslationMap | undefined, targetLang?: string) => void;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
 }
 
 const TOPIC_META: Record<string, { label: string; icon: React.ReactNode; accent: string }> = {
@@ -93,6 +100,12 @@ export const DigestPage: React.FC<DigestPageProps> = ({
   initialHistory = [],
   initialLlmInfo = null,
   initialDrawerMode = "closed",
+  translations = {},
+  targetLang = "en",
+  translatingIds = {},
+  translationErrors = {},
+  onMergeTranslations,
+  onTranslateTweet,
 }) => {
   const [hours, setHours] = useState(24);
   const [minSignal, setMinSignal] = useState(1.5);
@@ -146,6 +159,7 @@ export const DigestPage: React.FC<DigestPageProps> = ({
     try {
       const data = await api.getDigest({ hours, min_signal: minSignal });
       setDigest(data);
+      onMergeTranslations?.(data.translations, data.translate_target_lang);
     } finally {
       setLoading(false);
     }
@@ -1015,6 +1029,11 @@ export const DigestPage: React.FC<DigestPageProps> = ({
                       onOpenAuthor={onOpenAuthor}
                       onOpenSearch={onOpenSearch}
                       onOpenImage={onOpenImage}
+                      translation={translations[tweet.id] || null}
+                      targetLang={targetLang}
+                      translating={Boolean(translatingIds[tweet.id])}
+                      translationError={translationErrors[tweet.id] || null}
+                      onTranslateTweet={onTranslateTweet}
                     />
                   ))}
                 </section>

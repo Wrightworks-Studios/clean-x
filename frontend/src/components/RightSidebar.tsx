@@ -4,6 +4,7 @@ import {
   Globe,
   Image as ImageIcon,
   Infinity as InfinityIcon,
+  Languages,
   MessageSquareOff,
   Plus,
   Search,
@@ -21,6 +22,9 @@ interface RightSidebarProps {
   excludedLangs: string[];
   infiniteScroll: boolean;
   filterComments: boolean;
+  autoTranslate?: boolean;
+  translateTargetLang?: string;
+  translationLlmConfigured?: boolean;
   digestPreview: DigestResponse | null;
   onQuickAddFilter: (text: string) => Promise<void>;
   onToggleFilter: (filterId: string, enabled: boolean) => void;
@@ -29,6 +33,8 @@ interface RightSidebarProps {
   onToggleLang: (langCode: string) => void;
   onToggleInfiniteScroll: (enabled: boolean) => void;
   onToggleFilterComments: (enabled: boolean) => void;
+  onToggleAutoTranslate?: (enabled: boolean) => void;
+  onOpenTranslationSettings?: () => void;
   onOpenPresets: () => void;
   onSearchSubmit: (q: string) => void;
   onOpenDigest: () => void;
@@ -43,6 +49,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   excludedLangs,
   infiniteScroll,
   filterComments,
+  autoTranslate = false,
+  translateTargetLang = "en",
+  translationLlmConfigured = false,
   digestPreview,
   onQuickAddFilter,
   onToggleFilter,
@@ -51,6 +60,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onToggleLang,
   onToggleInfiniteScroll,
   onToggleFilterComments,
+  onToggleAutoTranslate,
+  onOpenTranslationSettings,
   onOpenPresets,
   onSearchSubmit,
   onOpenDigest,
@@ -335,6 +346,50 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             );
           })}
         </div>
+
+        {onToggleAutoTranslate && (
+          <div className="mt-3 pt-3 border-t xc-border flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold xc-text flex items-center gap-1.5 min-w-0">
+                <Languages className="w-3.5 h-3.5 text-[#1d9bf0] shrink-0" />
+                <span className="truncate">
+                  Auto-translate → {(translateTargetLang || "en").toUpperCase()}
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoTranslate}
+                aria-label="Toggle Auto-Translate"
+                onClick={() => onToggleAutoTranslate(!autoTranslate)}
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border transition cursor-pointer shrink-0 ${
+                  autoTranslate
+                    ? "bg-[#1d9bf0]/15 border-[#1d9bf0]/40 text-[#1d9bf0]"
+                    : "xc-bg xc-border xc-muted"
+                }`}
+              >
+                {autoTranslate ? "On" : "Off"}
+              </button>
+            </div>
+            <p className="text-[10.5px] xc-muted leading-snug">
+              Translates allowed non-{(translateTargetLang || "en").toUpperCase()} posts via your AI Digest key (reasoning off, cached in SQLite).
+            </p>
+            {!translationLlmConfigured && (
+              <div className="text-[10.5px] text-amber-400 flex items-center justify-between gap-2">
+                <span>AI Digest key required</span>
+                {onOpenTranslationSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenTranslationSettings}
+                    className="text-[#1d9bf0] font-semibold hover:underline cursor-pointer shrink-0"
+                  >
+                    Configure →
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* High-Signal Pulse Mini-Card */}

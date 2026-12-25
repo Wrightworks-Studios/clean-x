@@ -207,7 +207,7 @@ describe("iOS standalone PWA safe-area & navigation layout", () => {
     expect(indexCss).toMatch(/@media\s*\(display-mode:\s*standalone\)\s*\{[\s\S]*--xc-safe-top-extra:\s*16px;/);
     expect(indexCss).toMatch(/html\.xc-standalone\s*\{[\s\S]*--xc-safe-top-extra:\s*16px;/);
     expect(indexCss).toMatch(/\.xc-safe-top\s*\{[\s\S]*padding-top:\s*calc\(var\(--xc-safe-top\)\s*\+\s*var\(--xc-safe-top-extra\)\);/);
-    expect(swJs).toContain('const CACHE_NAME = "clean-x-shell-v3";');
+    expect(swJs).toContain('const CACHE_NAME = "clean-x-shell-v4";');
   });
 
   it("applies xc-safe-top without overriding padding utilities across all page headers and top overlays", () => {

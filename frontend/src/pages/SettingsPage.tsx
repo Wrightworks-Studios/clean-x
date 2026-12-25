@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   KeyRound,
+  Languages,
   Link2,
   Shield,
   Smartphone,
@@ -21,6 +22,7 @@ import type {
   DigestReasoningEffort,
   HouseholdUser,
   InviteRecord,
+  TranslateTargetLang,
   UsageStats,
   UserPublic,
 } from "../types";
@@ -32,12 +34,14 @@ import {
   modelPlaceholderForProvider,
   REASONING_LEVEL_OPTIONS,
 } from "../utils/digestLlm";
+import { normalizeTargetLang, TRANSLATE_TARGET_LANGUAGES } from "../utils/translation";
 
 interface SettingsPageProps {
   user: UserPublic;
   allowLocalBrowserCookies: boolean;
   onUserUpdated: (user: UserPublic) => void;
   onJevConfiguredChange?: (configured: boolean) => void;
+  onTranslationConfiguredChange?: (configured: boolean) => void;
   canPromptInstall: boolean;
   isStandalone: boolean;
   isIos: boolean;
@@ -52,6 +56,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   allowLocalBrowserCookies,
   onUserUpdated,
   onJevConfiguredChange,
+  onTranslationConfiguredChange,
   canPromptInstall,
   isStandalone,
   isIos,
@@ -59,6 +64,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   initialTab = "x",
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -148,6 +156,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       onUserUpdated(s.user);
       setTokens(t.tokens);
       onJevConfiguredChange?.(s.jev.configured);
+      onTranslationConfiguredChange?.(Boolean(s.translation?.llm_configured ?? s.digest_llm?.configured));
     } catch {
       // ignore transient error
     }
@@ -239,13 +248,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setNotice("X credentials removed.");
   };
 
-  const handleToggleReadingPref = async (patch: { infinite_scroll?: boolean; filter_comments?: boolean }) => {
+  const handleToggleReadingPref = async (patch: {
+    infinite_scroll?: boolean;
+    filter_comments?: boolean;
+    auto_translate?: boolean;
+    translate_target_lang?: TranslateTargetLang;
+  }) => {
     setError(null);
     setNotice(null);
     try {
       const res = await api.updateSettings(patch);
       onUserUpdated(res.user);
-      setNotice("Reading preferences updated.");
+      if (res.digest_llm) {
+        setDigestLlmInfo(res.digest_llm);
+        onTranslationConfiguredChange?.(Boolean(res.translation?.llm_configured ?? res.digest_llm.configured));
+      }
+      setNotice(
+        patch.auto_translate !== undefined || patch.translate_target_lang !== undefined
+          ? "Auto-translation preferences updated."
+          : "Reading preferences updated."
+      );
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "Failed to update preference");
     }
@@ -310,6 +332,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const res = await api.updateSettings(payload);
       onUserUpdated(res.user);
       setDigestLlmInfo(res.digest_llm || null);
+      onTranslationConfiguredChange?.(Boolean(res.translation?.llm_configured ?? res.digest_llm?.configured));
       setPersonalLlmProvider(((res.digest_llm?.personal_provider || "") as DigestLLMProvider) || "");
       setPersonalLlmModel(res.digest_llm?.personal_model || "");
       setPersonalLlmBaseUrl(res.digest_llm?.personal_base_url || "");
@@ -335,6 +358,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const res = await api.updateSettings({ clear_digest_llm_api_key: true });
       onUserUpdated(res.user);
       setDigestLlmInfo(res.digest_llm || null);
+      onTranslationConfiguredChange?.(Boolean(res.translation?.llm_configured ?? res.digest_llm?.configured));
       setPersonalLlmKey("");
       setNotice("Personal AI Digest LLM key removed.");
     } catch (err) {
@@ -903,7 +927,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </form>
 
             {/* Personal AI Digest Provider (BYO LLM) */}
-            <form onSubmit={handleSavePersonalLlm} className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-3">
+            <form
+              id="ai-digest-llm-settings"
+              onSubmit={handleSavePersonalLlm}
+              className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-3"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold xc-text flex items-center gap-1.5">
                   <Wand2 className="w-4 h-4 text-[#1d9bf0]" />
@@ -1033,6 +1061,97 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 )}
               </div>
             </form>
+
+            {/* AI Auto-Translation Preferences */}
+            <section className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold xc-text flex items-center gap-1.5">
+                  <Languages className="w-4 h-4 text-[#1d9bf0]" />
+                  AI Auto-Translation
+                </h3>
+                <span
+                  className={`text-xs font-bold ${
+                    digestLlmInfo?.configured ? "text-emerald-400" : "text-amber-400"
+                  }`}
+                >
+                  {digestLlmInfo?.configured
+                    ? `Ready · ${digestLlmInfo.effective_provider} · ${digestLlmInfo.effective_model} · Reasoning: Off`
+                    : "AI Digest key required"}
+                </span>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <div>
+                  <div className="text-sm font-semibold xc-text">Auto-Translate Allowed Posts</div>
+                  <div className="text-xs xc-muted">
+                    Automatically batch-translate visible, non-filtered posts outside your target language. Reuses your configured AI Digest LLM key with Reasoning forced Off and caches translations across your household in SQLite.
+                  </div>
+                </div>
+                <input
+                  id="auto-translate-toggle"
+                  type="checkbox"
+                  checked={Boolean(user.auto_translate)}
+                  onChange={(e) => handleToggleReadingPref({ auto_translate: e.target.checked })}
+                  className="accent-[#1d9bf0] w-4 h-4 shrink-0"
+                />
+              </label>
+
+              <div className="pt-2 border-t xc-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <label htmlFor="translate-target-lang" className="block text-sm font-semibold xc-text">
+                    Target Language
+                  </label>
+                  <p className="text-xs xc-muted">
+                    Posts already tagged in this language (and hidden/filtered posts) are skipped at $0.
+                  </p>
+                </div>
+                <select
+                  id="translate-target-lang"
+                  value={normalizeTargetLang(user.translate_target_lang)}
+                  onChange={(e) =>
+                    handleToggleReadingPref({
+                      translate_target_lang: e.target.value as TranslateTargetLang,
+                    })
+                  }
+                  className="w-full sm:w-48 px-3 py-2 rounded-xl xc-bg border xc-border text-sm xc-text shrink-0"
+                >
+                  {TRANSLATE_TARGET_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code}>
+                      {lang.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {digestLlmInfo !== null && !digestLlmInfo.configured && (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Configure an AI Digest provider key above to activate automatic &amp; 1-click post translation.
+                  </span>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <a
+                      href="#ai-digest-llm-settings"
+                      className="font-bold text-[#1d9bf0] hover:underline"
+                    >
+                      AI Digest LLM ↑
+                    </a>
+                    {user.role === "admin" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab("admin");
+                          setError(null);
+                          setNotice(null);
+                        }}
+                        className="font-bold text-[#1d9bf0] hover:underline cursor-pointer"
+                      >
+                        Household Admin →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
 
             {/* Feed & Thread Reading Preferences */}
             <section className="p-4 rounded-2xl border xc-border xc-elevated flex flex-col gap-3">

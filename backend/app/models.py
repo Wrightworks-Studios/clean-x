@@ -44,6 +44,8 @@ class UserPublic(BaseModel):
     bg_refresh_backoff_until: str | None = None
     filter_comments: bool = True
     infinite_scroll: bool = True
+    auto_translate: bool = False
+    translate_target_lang: str = "en"
     theme: str = "lights-out"
     default_peek_mode: str = "clean"
     created_at: str
@@ -136,6 +138,29 @@ class UserPreferencesUpdate(BaseModel):
     digest_llm_model: str | None = Field(default=None, max_length=120)
     digest_llm_base_url: str | None = Field(default=None, max_length=300)
     digest_llm_reasoning_effort: Literal["default", "none", "low", "medium", "high", "max"] | None = None
+    auto_translate: bool | None = None
+    translate_target_lang: Literal["en", "es", "fr", "de", "ja", "ko", "zh", "pt", "it", "ru", "ar", "hi"] | None = None
+
+    @field_validator("translate_target_lang", mode="before")
+    @classmethod
+    def _normalize_target_lang(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+
+class TranslateBatchRequest(BaseModel):
+    tweet_ids: list[str] = Field(default_factory=list, max_length=20)
+    target_lang: Literal["en", "es", "fr", "de", "ja", "ko", "zh", "pt", "it", "ru", "ar", "hi"] | None = None
+    force_single: bool = False
+
+    @field_validator("target_lang", mode="before")
+    @classmethod
+    def _normalize_batch_target_lang(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            cleaned = v.strip().lower()
+            return cleaned or None
+        return v
 
 
 class AdminJevSettingsUpdate(BaseModel):

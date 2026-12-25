@@ -30,6 +30,7 @@ from .routes import (
     events_routes,
     filter_routes,
     settings_routes,
+    translation_routes,
     twitter_routes,
 )
 from .twitter_service import TwitterService
@@ -212,6 +213,7 @@ def create_app(
     app.include_router(filter_routes.router)
     app.include_router(digest_routes.router)
     app.include_router(settings_routes.router)
+    app.include_router(translation_routes.router)
     app.include_router(events_routes.router)
 
     # Serve built Vite SPA & PWA assets if present

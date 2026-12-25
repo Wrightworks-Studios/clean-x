@@ -22,6 +22,7 @@ from .config import Settings
 from .db import Database, utc_now_iso
 from .digest_llm import normalize_reasoning_effort
 from .models import UserPublic
+from .translation import get_user_target_lang
 
 _ph = PasswordHasher()
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,47}$")
@@ -239,6 +240,8 @@ def user_row_to_public(row: dict[str, Any]) -> UserPublic:
         bg_refresh_backoff_until=row.get("bg_refresh_backoff_until"),
         filter_comments=bool(row.get("filter_comments", 1)),
         infinite_scroll=bool(row.get("infinite_scroll", 1)),
+        auto_translate=bool(row.get("auto_translate", 0)),
+        translate_target_lang=get_user_target_lang(row),
         theme=row.get("theme") or "lights-out",
         default_peek_mode=row.get("default_peek_mode") or "clean",
         created_at=row["created_at"],

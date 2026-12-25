@@ -13,7 +13,15 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, ApiError } from "../api";
-import type { CuratedTweet, FilterRule, PeekMode, ThreadScoreEvent } from "../types";
+import type {
+  CuratedTweet,
+  EvaluatedTweet,
+  FilterRule,
+  PeekMode,
+  ThreadScoreEvent,
+  TranslationMap,
+} from "../types";
+import { useAutoTranslate } from "../hooks/useAutoTranslate";
 import { evaluateThread, evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { tweetUrl } from "../utils/format";
@@ -34,6 +42,14 @@ interface ThreadModalProps {
   onOpenAuthor: (handle: string) => void;
   onOpenSearch: (q: string) => void;
   onOpenImage: (images: string[], idx: number) => void;
+  autoTranslate?: boolean;
+  translationConfigured?: boolean;
+  targetLang?: string;
+  translations?: TranslationMap;
+  translatingIds?: Record<string, boolean>;
+  translationErrors?: Record<string, string>;
+  onMergeTranslations?: (incoming: TranslationMap | undefined, targetLang?: string) => void;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
 }
 
 export const ThreadModal: React.FC<ThreadModalProps> = ({
@@ -49,6 +65,14 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
   onOpenAuthor,
   onOpenSearch,
   onOpenImage,
+  autoTranslate = false,
+  translationConfigured = false,
+  targetLang = "en",
+  translations = {},
+  translatingIds = {},
+  translationErrors = {},
+  onMergeTranslations,
+  onTranslateTweet,
 }) => {
   const [tweets, setTweets] = useState<CuratedTweet[]>([]);
   const [focalTweetId, setFocalTweetId] = useState<string | null>(null);
@@ -119,6 +143,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
         setFocalTweetId(resolvedFocal);
         setNextCursor(res.next_cursor);
         setDeferredReplyIds(deferred);
+        onMergeTranslations?.(res.translations, res.translate_target_lang);
         threadClientCache.set(id, {
           tweetId: id,
           focalTweetId: resolvedFocal,
@@ -211,6 +236,7 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
       const nextTweets = [...tweets, ...added];
       setTweets(nextTweets);
       setNextCursor(res.next_cursor);
+      onMergeTranslations?.(res.translations, res.translate_target_lang);
       const nextDeferred = res.reply_scoring?.deferred_reply_ids?.length
         ? Array.from(new Set([...deferredReplyIds, ...res.reply_scoring.deferred_reply_ids]))
         : deferredReplyIds;
@@ -298,6 +324,21 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
     () => evaluateThread(tweets, focalTweetId, filters, localPrefs, filterComments, replyPeekMode),
     [tweets, focalTweetId, filters, localPrefs, filterComments, replyPeekMode]
   );
+
+  const visibleThreadItems = useMemo(() => {
+    const items: EvaluatedTweet[] = [];
+    if (threadEval.focal) items.push(threadEval.focal);
+    items.push(...threadEval.replies.visible);
+    return items;
+  }, [threadEval.focal, threadEval.replies.visible]);
+
+  useAutoTranslate({
+    items: visibleThreadItems,
+    enabled: Boolean(tweetId && autoTranslate && translationConfigured && !loading),
+    targetLang,
+    translations,
+    onTranslationsReceived: (incoming, lang) => onMergeTranslations?.(incoming, lang),
+  });
 
   if (!tweetId) return null;
 
@@ -406,6 +447,11 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
                     onOpenSearch(q);
                   }}
                   onOpenImage={onOpenImage}
+                  translation={translations[threadEval.focal.tweet.id] || null}
+                  targetLang={targetLang}
+                  translating={Boolean(translatingIds[threadEval.focal.tweet.id])}
+                  translationError={translationErrors[threadEval.focal.tweet.id] || null}
+                  onTranslateTweet={onTranslateTweet}
                 />
               </div>
             )}
@@ -523,6 +569,11 @@ export const ThreadModal: React.FC<ThreadModalProps> = ({
                     onOpenSearch(q);
                   }}
                   onOpenImage={onOpenImage}
+                  translation={translations[item.tweet.id] || null}
+                  targetLang={targetLang}
+                  translating={Boolean(translatingIds[item.tweet.id])}
+                  translationError={translationErrors[item.tweet.id] || null}
+                  onTranslateTweet={onTranslateTweet}
                 />
               ))
             )}

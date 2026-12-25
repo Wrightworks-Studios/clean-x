@@ -32,6 +32,7 @@ from ..models import (
     DigestProfileUpdateRequest,
     DigestSettingsUpdate,
 )
+from ..translation import get_cached_translations, get_user_target_lang
 from ..twitter_service import TwitterService
 
 router = APIRouter(prefix="/api/digest", tags=["digest"])
@@ -51,7 +52,7 @@ def get_digest(
     engine: FilterEngine = request.app.state.filter_engine
     topic_list = [t.strip().lower() for t in topics.split(",") if t.strip()]
     feed_list = [f.strip().lower() for f in feeds.split(",") if f.strip()]
-    return build_user_digest(
+    digest = build_user_digest(
         db,
         engine,
         user,
@@ -61,6 +62,16 @@ def get_digest(
         feeds=feed_list,
         limit=limit,
     )
+    tweet_ids = [
+        str(t["id"])
+        for items in (digest.get("topics") or {}).values()
+        for t in items
+        if isinstance(t, dict) and t.get("id")
+    ]
+    target_lang = get_user_target_lang(user)
+    digest["translations"] = get_cached_translations(db, tweet_ids, target_lang)
+    digest["translate_target_lang"] = target_lang
+    return digest
 
 
 @router.get("/profiles")

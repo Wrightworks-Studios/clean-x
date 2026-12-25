@@ -15,6 +15,7 @@ from ..digest_llm import normalize_provider, normalize_reasoning_effort, sanitiz
 from ..filtering import FilterEngine
 from ..jev_client import JevAPIError, JevClient
 from ..models import UserPreferencesUpdate
+from ..translation import TRANSLATE_TARGET_LANGS, get_user_target_lang, normalize_target_lang
 from ..url_safety import URLValidationError, validate_llm_base_url
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -33,6 +34,7 @@ def get_user_settings(
     api_key, model = engine.resolve_jev_config(user)
     has_household_key = bool(db.get_setting("typesafe_api_key_enc") or settings.typesafe_api_key)
     household_model = (db.get_setting("typesafe_model") or "").strip() or settings.typesafe_model
+    digest_llm_meta = describe_digest_llm_config(settings, db, crypto, user)
 
     return {
         "user": user_row_to_public(user),
@@ -44,7 +46,15 @@ def get_user_settings(
             "household_model": household_model,
             "personal_model": user.get("typesafe_model"),
         },
-        "digest_llm": describe_digest_llm_config(settings, db, crypto, user),
+        "digest_llm": digest_llm_meta,
+        "translation": {
+            "auto_translate": bool(user.get("auto_translate", 0)),
+            "target_lang": get_user_target_lang(user),
+            "llm_configured": bool(digest_llm_meta["configured"]),
+            "effective_provider": digest_llm_meta["effective_provider"],
+            "effective_model": digest_llm_meta["effective_model"],
+            "supported_target_langs": list(TRANSLATE_TARGET_LANGS),
+        },
         "usage": engine.get_usage_stats(user_id=user["id"]),
         "household_usage_summary": engine.get_usage_stats(user_id=None),
         "allow_local_browser_cookies": settings.allow_local_browser_cookies,
@@ -171,6 +181,17 @@ def update_user_settings(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid reasoning_effort value.")
         fields.append("digest_llm_reasoning_effort = ?")
         values.append(clean_effort)
+
+    if "auto_translate" in updates and updates["auto_translate"] is not None:
+        fields.append("auto_translate = ?")
+        values.append(1 if updates["auto_translate"] else 0)
+
+    if "translate_target_lang" in updates and updates["translate_target_lang"] is not None:
+        clean_target_lang = normalize_target_lang(updates["translate_target_lang"])
+        if not clean_target_lang:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported target language.")
+        fields.append("translate_target_lang = ?")
+        values.append(clean_target_lang)
 
     if fields:
         fields.append("updated_at = ?")

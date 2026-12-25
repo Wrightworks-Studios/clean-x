@@ -16,6 +16,9 @@ import type {
   HouseholdUser,
   InviteRecord,
   ThreadReplyScoringInfo,
+  TranslateBatchResponse,
+  TranslationMap,
+  TranslationSettingsInfo,
   UsageStats,
   UserDigestSettings,
   UserProfileData,
@@ -43,6 +46,7 @@ export interface UserSettingsResponse {
   user: UserPublic;
   jev: JevSettingsInfo;
   digest_llm?: DigestLLMSettingsInfo;
+  translation?: TranslationSettingsInfo;
   usage: UsageStats;
   household_usage_summary: UsageStats;
   allow_local_browser_cookies: boolean;
@@ -156,6 +160,9 @@ export const api = {
       meta: FeedMeta;
       jev_configured: boolean;
       jev_model: string;
+      translations?: TranslationMap;
+      translate_target_lang?: string;
+      translation_configured?: boolean;
     }>(`/api/twitter/feed/${feedType}`),
   refreshFeed: (feedType: FeedType, payload?: { count?: number; cursor?: string | null; force?: boolean }) =>
     apiFetch<{
@@ -174,6 +181,9 @@ export const api = {
         input_tokens: number;
         resolved_model: string | null;
       };
+      translations?: TranslationMap;
+      translate_target_lang?: string;
+      translation_configured?: boolean;
     }>(`/api/twitter/feed/${feedType}/refresh`, {
       method: "POST",
       body: JSON.stringify(payload || {}),
@@ -193,6 +203,9 @@ export const api = {
       reply_scoring: ThreadReplyScoringInfo;
       cached?: boolean;
       cached_at?: string | null;
+      translations?: TranslationMap;
+      translate_target_lang?: string;
+      translation_configured?: boolean;
     }>(`/api/twitter/tweet/${encodeURIComponent(tweetId)}${query ? `?${query}` : ""}`);
   },
   scoreThreadReplies: (tweetId: string, tweetIds: string[]) =>
@@ -216,14 +229,36 @@ export const api = {
       next_cursor: string | null;
       cached?: boolean;
       cached_at?: string | null;
+      translations?: TranslationMap;
+      translate_target_lang?: string;
+      translation_configured?: boolean;
     }>(
       `/api/twitter/user/${encodeURIComponent(handle.replace(/^@/, ""))}${query ? `?${query}` : ""}`
     );
   },
   searchTweets: (q: string, type = "top", score = true) =>
-    apiFetch<{ query: string; type: string; tweets: CuratedTweet[]; filters: FilterRule[] }>(
+    apiFetch<{
+      query: string;
+      type: string;
+      tweets: CuratedTweet[];
+      filters: FilterRule[];
+      translations?: TranslationMap;
+      translate_target_lang?: string;
+      translation_configured?: boolean;
+    }>(
       `/api/twitter/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&score=${score}`
     ),
+
+  // Translation
+  translateBatch: (payload: {
+    tweet_ids: string[];
+    target_lang?: string;
+    force_single?: boolean;
+  }) =>
+    apiFetch<TranslateBatchResponse>("/api/translate/batch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   // Filters
   listFilters: () =>

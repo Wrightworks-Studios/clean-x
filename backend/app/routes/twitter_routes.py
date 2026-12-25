@@ -8,10 +8,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from ..auth import get_current_user, get_user_by_id, user_row_to_public
+from ..config import Settings
+from ..crypto import CryptoManager
 from ..db import Database
 from ..events import EventBus
 from ..filtering import FilterEngine
 from ..models import RefreshFeedRequest, XCredentialsRequest
+from ..translation import (
+    get_cached_translations,
+    get_user_target_lang,
+    is_translation_llm_configured,
+)
 from ..twitter_service import TwitterService, _TWEET_ID_RE
 
 router = APIRouter(prefix="/api/twitter", tags=["twitter"])
@@ -200,6 +207,19 @@ async def test_x_connection(
     return {"status": status_info, "user": user_row_to_public(updated)}
 
 
+def _cached_translation_meta(request: Request, user: dict, tweets: list[dict]) -> dict:
+    db: Database = request.app.state.db
+    settings: Settings = request.app.state.settings
+    crypto: CryptoManager = request.app.state.crypto
+    target_lang = get_user_target_lang(user)
+    tweet_ids = [str(t["id"]) for t in tweets if isinstance(t, dict) and t.get("id")]
+    return {
+        "translations": get_cached_translations(db, tweet_ids, target_lang),
+        "translate_target_lang": target_lang,
+        "translation_configured": is_translation_llm_configured(settings, db, crypto, user),
+    }
+
+
 @router.get("/feed/{feed_type}")
 def get_feed(
     feed_type: str,
@@ -220,6 +240,7 @@ def get_feed(
         "meta": meta,
         "jev_configured": bool(api_key),
         "jev_model": model,
+        **_cached_translation_meta(request, user, enriched),
     }
 
 
@@ -299,6 +320,7 @@ async def refresh_feed(
             "output_tokens": summary.output_tokens,
             "resolved_model": summary.resolved_model,
         },
+        **_cached_translation_meta(request, user, enriched),
     }
 
 
@@ -371,6 +393,7 @@ async def get_tweet_thread(
         "reply_scoring": reply_scoring,
         "cached": from_cache,
         "cached_at": cached_at,
+        **_cached_translation_meta(request, user, enriched),
     }
 
 
@@ -466,6 +489,7 @@ async def get_author_profile(
         "next_cursor": next_cursor,
         "cached": from_cache,
         "cached_at": cached_at,
+        **_cached_translation_meta(request, user, enriched),
     }
 
 
@@ -507,4 +531,5 @@ async def search_x(
         "tweets": enriched,
         "filters": filters,
         "scoring": scoring,
+        **_cached_translation_meta(request, user, enriched),
     }

@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, BadgeCheck, ExternalLink, Loader2, MapPin, RefreshCw } from "lucide-react";
 import { api, ApiError } from "../api";
-import type { CuratedTweet, FilterRule, UserProfileData } from "../types";
+import type { CuratedTweet, FilterRule, TranslationMap, UserProfileData } from "../types";
+import { useAutoTranslate } from "../hooks/useAutoTranslate";
 import { evaluateTweet, type LocalFilterPrefs } from "../utils/filterEngine";
 import { useInfiniteScroll, type InfiniteScrollLoadResult } from "../utils/infiniteScroll";
 import { formatCompactNumber } from "../utils/format";
@@ -18,6 +19,14 @@ interface ProfileModalProps {
   onOpenThread: (tweetId: string) => void;
   onOpenSearch: (q: string) => void;
   onOpenImage: (images: string[], idx: number) => void;
+  autoTranslate?: boolean;
+  translationConfigured?: boolean;
+  targetLang?: string;
+  translations?: TranslationMap;
+  translatingIds?: Record<string, boolean>;
+  translationErrors?: Record<string, string>;
+  onMergeTranslations?: (incoming: TranslationMap | undefined, targetLang?: string) => void;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
@@ -29,6 +38,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onOpenThread,
   onOpenSearch,
   onOpenImage,
+  autoTranslate = false,
+  translationConfigured = false,
+  targetLang = "en",
+  translations = {},
+  translatingIds = {},
+  translationErrors = {},
+  onMergeTranslations,
+  onTranslateTweet,
 }) => {
   const [profile, setProfile] = useState<UserProfileData | null>(null);
   const [tweets, setTweets] = useState<CuratedTweet[]>([]);
@@ -85,6 +102,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setProfile(res.profile);
         setTweets(res.tweets);
         setNextCursor(resolvedCursor);
+        onMergeTranslations?.(res.translations, res.translate_target_lang);
         profileClientCache.set(cleanHandle, {
           handle: cleanHandle,
           profile: res.profile,
@@ -125,6 +143,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setTweets(nextTweets);
       const updatedCursor = res.next_cursor ?? null;
       setNextCursor(updatedCursor);
+      onMergeTranslations?.(res.translations, res.translate_target_lang);
       const cleanHandle = handle.replace(/^@/, "").toLowerCase();
       profileClientCache.set(cleanHandle, {
         handle: cleanHandle,
@@ -145,6 +164,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     onLoadMore: loadMorePosts,
     resetKey: handle || "",
     rootRef: scrollContainerRef,
+  });
+
+  const evaluatedProfileTweets = useMemo(
+    () => tweets.map((t) => evaluateTweet(t, filters, localPrefs)),
+    [tweets, filters, localPrefs]
+  );
+
+  useAutoTranslate({
+    items: evaluatedProfileTweets,
+    enabled: Boolean(handle && autoTranslate && translationConfigured && !loading),
+    targetLang,
+    translations,
+    onTranslationsReceived: (incoming, lang) => onMergeTranslations?.(incoming, lang),
   });
 
   if (!handle) return null;
@@ -258,10 +290,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             )}
 
             <div>
-              {tweets.map((t) => (
+              {evaluatedProfileTweets.map((evaluated) => (
                 <TweetCard
-                  key={t.id}
-                  item={evaluateTweet(t, filters, localPrefs)}
+                  key={evaluated.tweet.id}
+                  item={evaluated}
                   onOpenThread={(id) => {
                     onClose();
                     onOpenThread(id);
@@ -272,6 +304,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     onOpenSearch(q);
                   }}
                   onOpenImage={onOpenImage}
+                  translation={translations[evaluated.tweet.id] || null}
+                  targetLang={targetLang}
+                  translating={Boolean(translatingIds[evaluated.tweet.id])}
+                  translationError={translationErrors[evaluated.tweet.id] || null}
+                  onTranslateTweet={onTranslateTweet}
                 />
               ))}
             </div>

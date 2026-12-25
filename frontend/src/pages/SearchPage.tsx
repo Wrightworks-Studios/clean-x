@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { api, ApiError } from "../api";
-import type { CuratedTweet, FilterRule, PeekMode } from "../types";
+import type { CuratedTweet, FilterRule, PeekMode, TranslationMap } from "../types";
+import { useAutoTranslate } from "../hooks/useAutoTranslate";
 import { evaluateTimeline, type LocalFilterPrefs } from "../utils/filterEngine";
 import { PeekControlBar } from "../components/PeekControlBar";
 import { TweetCard } from "../components/TweetCard";
@@ -16,6 +17,14 @@ interface SearchPageProps {
   onOpenAuthor: (handle: string) => void;
   onOpenSearch: (q: string) => void;
   onOpenImage: (images: string[], idx: number) => void;
+  autoTranslate?: boolean;
+  translationConfigured?: boolean;
+  targetLang?: string;
+  translations?: TranslationMap;
+  translatingIds?: Record<string, boolean>;
+  translationErrors?: Record<string, string>;
+  onMergeTranslations?: (incoming: TranslationMap | undefined, targetLang?: string) => void;
+  onTranslateTweet?: (tweetId: string) => void | Promise<void>;
 }
 
 export const SearchPage: React.FC<SearchPageProps> = ({
@@ -28,6 +37,14 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onOpenAuthor,
   onOpenSearch,
   onOpenImage,
+  autoTranslate = false,
+  translationConfigured = false,
+  targetLang = "en",
+  translations = {},
+  translatingIds = {},
+  translationErrors = {},
+  onMergeTranslations,
+  onTranslateTweet,
 }) => {
   const [query, setQuery] = useState(initialQuery);
   const [tab, setTab] = useState<"top" | "latest" | "photos" | "videos">("top");
@@ -45,6 +62,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     try {
       const res = await api.searchTweets(clean, searchTab, true);
       setResults(res.tweets);
+      onMergeTranslations?.(res.translations, res.translate_target_lang);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Search failed");
     } finally {
@@ -63,6 +81,14 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     () => evaluateTimeline(results, filters, localPrefs, peekMode),
     [results, filters, localPrefs, peekMode]
   );
+
+  useAutoTranslate({
+    items: evaluated.visible,
+    enabled: Boolean(autoTranslate && translationConfigured && !searching),
+    targetLang,
+    translations,
+    onTranslationsReceived: (incoming, lang) => onMergeTranslations?.(incoming, lang),
+  });
 
   return (
     <div className="flex flex-col min-h-[100dvh] xc-pb-mobile-nav md:pb-8">
@@ -155,6 +181,11 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             onOpenAuthor={onOpenAuthor}
             onOpenSearch={onOpenSearch}
             onOpenImage={onOpenImage}
+            translation={translations[item.tweet.id] || null}
+            targetLang={targetLang}
+            translating={Boolean(translatingIds[item.tweet.id])}
+            translationError={translationErrors[item.tweet.id] || null}
+            onTranslateTweet={onTranslateTweet}
           />
         ))
       )}
