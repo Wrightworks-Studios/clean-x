@@ -807,7 +807,7 @@ export const App: React.FC = () => {
       {/* Mobile Filter Sheet */}
       {mobileFilterSheetOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-[60] bg-black/75 flex items-end"
+          className="lg:hidden fixed inset-0 z-[60] bg-black/75 flex items-end pt-[calc(var(--xc-safe-top)+var(--xc-safe-top-extra)+0.75rem)]"
           onClick={() => setMobileFilterSheetOpen(false)}
         >
           <div

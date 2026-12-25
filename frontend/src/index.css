@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+:root {
+  --xc-safe-top: env(safe-area-inset-top, 0px);
+  --xc-safe-top-extra: 0px;
+  --xc-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 :root,
 [data-theme="lights-out"] {
   --bg-primary: #000000;
@@ -14,8 +20,6 @@
   --accent: #1d9bf0;
   --accent-hover: #1a8cd8;
   --switch-off: #333639;
-  --xc-safe-top: env(safe-area-inset-top, 0px);
-  --xc-safe-bottom: env(safe-area-inset-bottom, 0px);
   color-scheme: dark;
 }
 
@@ -49,6 +53,17 @@
   --accent-hover: #1a8cd8;
   --switch-off: #cbd5e1;
   color-scheme: light;
+}
+
+/* Extra top clearance in standalone PWA mode so iOS status-bar scrim/shadow never clips top bars */
+@media (display-mode: standalone) {
+  :root {
+    --xc-safe-top-extra: 16px;
+  }
+}
+
+html.xc-standalone {
+  --xc-safe-top-extra: 16px;
 }
 
 * {
@@ -104,7 +119,7 @@ body {
 
   /* PWA standalone safe-area inset helpers (iOS notch / Dynamic Island & home indicator) */
   .xc-safe-top {
-    padding-top: var(--xc-safe-top);
+    padding-top: calc(var(--xc-safe-top) + var(--xc-safe-top-extra));
   }
 
   .xc-safe-bottom {

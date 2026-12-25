@@ -74,7 +74,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ authStatus, onAuthenticated 
   };
 
   return (
-    <div className="min-h-[100dvh] xc-bg flex items-center justify-center px-4 pt-[calc(1rem+var(--xc-safe-top))] pb-[calc(1rem+var(--xc-safe-bottom))]">
+    <div className="min-h-[100dvh] xc-bg flex items-center justify-center px-4 pt-[calc(1rem+var(--xc-safe-top)+var(--xc-safe-top-extra))] pb-[calc(1rem+var(--xc-safe-bottom))]">
       <div className="w-full max-w-md rounded-2xl border xc-border xc-elevated p-7 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-11 h-11 rounded-xl bg-[#1d9bf0]/15 border border-[#1d9bf0]/30 flex items-center justify-center">

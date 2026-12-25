@@ -34,7 +34,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="absolute top-[calc(1rem+var(--xc-safe-top))] left-4 min-w-[44px] min-h-[44px] rounded-full bg-black/75 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer"
+        className="absolute top-[calc(1rem+var(--xc-safe-top)+var(--xc-safe-top-extra))] left-4 min-w-[44px] min-h-[44px] rounded-full bg-black/75 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer"
         aria-label="Close image preview"
       >
         <X className="w-5 h-5" />

@@ -26,8 +26,15 @@ export function syncThemeColorMeta(theme: ThemeMode): void {
 export function detectStandalone(): boolean {
   if (typeof window === "undefined") return false;
   const mq = window.matchMedia?.("(display-mode: standalone)")?.matches;
-  const iosStandalone = Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
+  const iosStandalone = (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
   return Boolean(mq || iosStandalone);
+}
+
+export function syncStandaloneClass(standalone: boolean = detectStandalone()): boolean {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("xc-standalone", standalone);
+  }
+  return standalone;
 }
 
 export function detectIos(): boolean {
@@ -43,6 +50,10 @@ export function usePwaInstall() {
   const [installed, setInstalled] = useState(false);
 
   useEffect(() => {
+    syncStandaloneClass(isStandalone);
+  }, [isStandalone]);
+
+  useEffect(() => {
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
@@ -54,7 +65,7 @@ export function usePwaInstall() {
     };
 
     const media = window.matchMedia?.("(display-mode: standalone)");
-    const onMediaChange = (e: MediaQueryListEvent) => setIsStandalone(e.matches);
+    const onMediaChange = () => setIsStandalone(detectStandalone());
 
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onAppInstalled);
