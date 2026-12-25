@@ -111,7 +111,7 @@ body {
     padding-bottom: var(--xc-safe-bottom);
   }
 
-  .xc-safe-nav-bottom {
+  .xc-safe-bottom-nav {
     padding-bottom: calc(0.5rem + var(--xc-safe-bottom));
   }
 
@@ -119,8 +119,8 @@ body {
     padding-bottom: calc(5rem + var(--xc-safe-bottom));
   }
 
-  .xc-detail-header-spacer {
-    height: calc(3.5rem + var(--xc-safe-top));
+  .xc-ios-scroll {
+    -webkit-overflow-scrolling: touch;
   }
 
   /* Clean On/Off switch inactive track */
